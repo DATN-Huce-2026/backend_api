@@ -5,7 +5,21 @@ import app.models  # noqa: F401 - ensure all models register with Base.metadata
 from app.core.config import settings
 from app.core.security import hash_password
 from app.db.database import Base, SessionLocal, engine
+from app.models.exercise import Exercise
 from app.models.user import User, UserRole
+
+DEFAULT_EXERCISES: tuple[dict[str, str], ...] = (
+    {
+        "code": "ELK",
+        "name": "ELK - Kéo giãn bên (Étirement latéral)",
+        "description": "Nghiêng thân mình sang bên kết hợp nâng tay kéo giãn.",
+    },
+    {
+        "code": "RTK",
+        "name": "RTK - Xoay thân (Rotation du tronc)",
+        "description": "Giơ tay và xoay vặn thân trên sang hai bên.",
+    },
+)
 
 
 def seed_default_admin(db: Session) -> bool:
@@ -28,6 +42,26 @@ def seed_default_admin(db: Session) -> bool:
     return True
 
 
+def seed_default_exercises(db: Session) -> list[str]:
+    created_codes: list[str] = []
+    for item in DEFAULT_EXERCISES:
+        existing = db.scalar(select(Exercise).where(Exercise.code == item["code"]))
+        if existing is not None:
+            continue
+        db.add(
+            Exercise(
+                code=item["code"],
+                name=item["name"],
+                description=item["description"],
+            )
+        )
+        created_codes.append(item["code"])
+
+    if created_codes:
+        db.commit()
+    return created_codes
+
+
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     with SessionLocal() as db:
@@ -36,6 +70,10 @@ def init_db() -> None:
             print(f"Seeded default admin user: '{settings.ADMIN_USERNAME}'")
         else:
             print(f"Default admin user '{settings.ADMIN_USERNAME}' already exists.")
+
+        created_exercises = seed_default_exercises(db)
+        if created_exercises:
+            print(f"Seeded default exercises: {', '.join(created_exercises)}")
 
 
 if __name__ == "__main__":

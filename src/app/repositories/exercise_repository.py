@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.exercise import Exercise
@@ -9,7 +9,8 @@ def get_by_id(db: Session, exercise_id: int) -> Exercise | None:
 
 
 def get_by_code(db: Session, code: str) -> Exercise | None:
-    return db.scalar(select(Exercise).where(Exercise.code == code))
+    normalized = code.strip().upper()
+    return db.scalar(select(Exercise).where(func.upper(Exercise.code) == normalized))
 
 
 def list_all(db: Session, *, skip: int = 0, limit: int = 100) -> list[Exercise]:

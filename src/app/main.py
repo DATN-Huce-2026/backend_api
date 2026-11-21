@@ -8,12 +8,14 @@ from fastapi.responses import JSONResponse
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.db.init_db import init_db
-from app.routers import auth, exercises, users
+from app.routers import auth, exercises, sessions, users
+from app.services.ai_service import init_ai_runtime
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     init_db()
+    fastapi_app.state.ai_runtime = init_ai_runtime()
     yield
 
 
@@ -46,4 +48,5 @@ def health_check() -> dict[str, str]:
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(exercises.router)
+app.include_router(sessions.router)
 
