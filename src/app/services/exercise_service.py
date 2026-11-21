@@ -18,7 +18,7 @@ def get_exercise(db: Session, exercise_id: int) -> Exercise:
 
 
 def create_exercise(db: Session, payload: ExerciseCreate) -> Exercise:
-    code = payload.code.strip().lower()
+    code = payload.code.strip().upper()
     name = payload.name.strip()
     if not name:
         raise BadRequestError("Exercise name cannot be blank.")
@@ -47,7 +47,7 @@ def update_exercise(
         raw_code = updates["code"]
         if raw_code is None:
             raise BadRequestError("Exercise code cannot be null.")
-        normalized_code = raw_code.strip().lower()
+        normalized_code = raw_code.strip().upper()
         existing = exercise_repository.get_by_code(db, normalized_code)
         if existing is not None and existing.id != exercise.id:
             raise ConflictError(f"Exercise code '{normalized_code}' already exists.")

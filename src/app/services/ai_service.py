@@ -1,0 +1,232 @@
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import cv2
+import mediapipe as mp
+import numpy as np
+from rehab_mtl.features.angles import NUM_ANGLES, transform_kinect_sequence_to_angles
+from rehab_mtl.inference.assessment import assess, load_descriptions
+from rehab_mtl.inference.mediapipe_to_kinect import (
+    KERAAL_FPS,
+    KIMORE_FPS,
+    REQUIRED_LANDMARKS,
+    mediapipe_world_to_kinect,
+)
+from rehab_mtl.inference.predictor import load_model, predict
+from rehab_mtl.inference.recorder import SkeletonRecorder, usable_kinect_frame
+from rehab_mtl.models.shared_backbone import KeraalSharedBackbone
+
+from app.core.config import settings
+from app.core.exceptions import BadRequestError, ServiceUnavailableError
+
+logger = logging.getLogger(__name__)
+
+MIN_CLIP_SECONDS = 3.0
+MAX_CLIP_SECONDS = 60.0
+MIN_VISIBLE_RATIO = 0.7
+MAX_INTERPOLATION_GAP_SECONDS = 0.5
+
+
+@dataclass
+class AIRuntime:
+    """Giữ model đã load và error descriptions dùng chung cho toàn bộ process."""
+
+    model_path: Path
+    model: KeraalSharedBackbone | None = None
+    descriptions: dict[str, Any] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def ensure_loaded(self) -> KeraalSharedBackbone:
+        if self.model is not None:
+            return self.model
+        with self._lock:
+            if self.model is not None:
+                return self.model
+            if not self.model_path.is_file():
+                raise ServiceUnavailableError(
+                    f"AI model checkpoint not found at '{self.model_path}'. "
+                    "Please place Model v11 best_model.pt at the configured AI_MODEL_PATH."
+                )
+            self.model = load_model(self.model_path)
+            if not self.descriptions:
+                self.descriptions = load_descriptions()
+            logger.info("Loaded AI model from '%s' (input_dim=%s)", self.model_path, self.model.input_dim)
+            return self.model
+
+
+def init_ai_runtime() -> AIRuntime:
+    runtime = AIRuntime(
+        model_path=settings.resolved_model_path,
+        descriptions=load_descriptions(),
+    )
+    if runtime.model_path.is_file():
+        runtime.ensure_loaded()
+    else:
+        logger.warning(
+            "AI model checkpoint not found at '%s'. AI assessment endpoints will return 503 until the file is provided.",
+            runtime.model_path,
+        )
+    return runtime
+
+
+def _evaluate_recorder(
+    runtime: AIRuntime,
+    recorder: SkeletonRecorder,
+    *,
+    expected_exercise: str | None = None,
+) -> dict[str, Any]:
+    """Chấm điểm một SkeletonRecorder cho 1 lần tập (dùng chung cho cả skeleton và video)."""
+    model = runtime.ensure_loaded()
+    total = len(recorder)
+    visible_ratio = recorder.visible_frames / total if total else 0.0
+    attempt: dict[str, Any] = {
+        "duration_seconds": round(recorder.duration, 2),
+        "visible_ratio": round(visible_ratio, 3),
+    }
+
+    if recorder.duration < MIN_CLIP_SECONDS:
+        attempt["skipped"] = f"Lần tập quá ngắn (< {MIN_CLIP_SECONDS:g} giây)"
+        return attempt
+    if recorder.duration > MAX_CLIP_SECONDS:
+        attempt["skipped"] = f"Lần tập quá dài (> {MAX_CLIP_SECONDS:g} giây)"
+        return attempt
+    if visible_ratio < MIN_VISIBLE_RATIO:
+        attempt["skipped"] = (
+            f"Chỉ thấy đủ khớp ở {visible_ratio:.0%} số frame; "
+            "hãy để camera thấy toàn thân và ghi lại"
+        )
+        return attempt
+
+    try:
+        if model.input_dim in (NUM_ANGLES, 12):
+            xyz = recorder.sequence_for_angles(max_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS)
+            xyz = xyz - xyz[0, 0].copy()
+            features = transform_kinect_sequence_to_angles(xyz, target_length=90)[
+                :, : model.input_dim
+            ]
+            if features.shape != (90, model.input_dim) or not np.isfinite(features).all():
+                raise ValueError("Chuỗi góc đầu vào không hợp lệ")
+            probabilities, quality = predict(model, features)
+        elif model.input_dim == 75:
+            keraal_sequence = recorder.sequence(KERAAL_FPS)
+            kimore_sequence = recorder.sequence(KIMORE_FPS)
+            probabilities, quality = predict(model, keraal_sequence, kimore_sequence)
+        else:
+            raise ValueError(
+                f"Checkpoint có input_dim={model.input_dim}, cần {NUM_ANGLES}, 12 hoặc 75"
+            )
+    except ValueError as exc:
+        attempt["skipped"] = str(exc)
+        return attempt
+
+    normalized_expected = expected_exercise.strip().upper() if expected_exercise else None
+    result = assess(
+        probabilities,
+        quality if settings.AI_QUALITY_WEIGHT > 0 else None,
+        expected_exercise=normalized_expected,
+        pass_score=settings.AI_PASS_SCORE,
+        min_error_confidence=settings.AI_MIN_ERROR_CONFIDENCE,
+        quality_weight=settings.AI_QUALITY_WEIGHT,
+        scoring_mode=settings.AI_SCORING_MODE,
+        descriptions=runtime.descriptions,
+    )
+    attempt["assessment"] = result
+    return attempt
+
+
+def assess_skeleton(
+    runtime: AIRuntime,
+    *,
+    timestamps: list[float],
+    landmarks: list[list[list[float]]],
+    expected_exercise: str | None = None,
+) -> dict[str, Any]:
+    """Chấm 1 lần tập từ chuỗi MediaPipe world landmarks [T, 33, 3|4] gửi từ client."""
+    runtime.ensure_loaded()
+    recorder = SkeletonRecorder(
+        min_visibility=settings.AI_MIN_VISIBILITY,
+        pitch_deg=settings.AI_CAMERA_PITCH_DEG,
+    )
+    required_indices = list(REQUIRED_LANDMARKS)
+
+    for timestamp, frame_landmarks in zip(timestamps, landmarks, strict=True):
+        arr = np.asarray(frame_landmarks, dtype=np.float32)
+        if arr.shape[0] != 33 or arr.shape[1] not in (3, 4):
+            raise BadRequestError("Each frame must have shape [33, 3] or [33, 4].")
+
+        xyz = arr[:, :3]
+        visibility = arr[:, 3] if arr.shape[1] == 4 else np.ones(33, dtype=np.float32)
+        if (
+            not np.isfinite(xyz).all()
+            or not np.isfinite(visibility).all()
+            or not (visibility[required_indices] >= settings.AI_MIN_VISIBILITY).all()
+        ):
+            recorder.add_frame(timestamp, None)
+        else:
+            kinect_frame = mediapipe_world_to_kinect(xyz, settings.AI_CAMERA_PITCH_DEG)
+            recorder.add_frame(timestamp, kinect_frame)
+
+    return _evaluate_recorder(runtime, recorder, expected_exercise=expected_exercise)
+
+
+def assess_video(
+    runtime: AIRuntime,
+    *,
+    video_path: Path,
+    expected_exercise: str | None = None,
+) -> dict[str, Any]:
+    """Đọc file video (3s-60s), trích xuất khung xương MediaPipe và chấm điểm."""
+    runtime.ensure_loaded()
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        raise BadRequestError("Cannot open uploaded video file.")
+
+    if hasattr(cv2, "CAP_PROP_ORIENTATION_AUTO"):
+        cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
+    orient_meta = int(cap.get(getattr(cv2, "CAP_PROP_ORIENTATION_META", -1)) or 0)
+    orient_auto = bool(cap.get(getattr(cv2, "CAP_PROP_ORIENTATION_AUTO", -1)))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+
+    recorder = SkeletonRecorder(
+        min_visibility=settings.AI_MIN_VISIBILITY,
+        pitch_deg=settings.AI_CAMERA_PITCH_DEG,
+    )
+    pose = mp.solutions.pose.Pose(model_complexity=1)
+    frame_index = 0
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if not orient_auto and orient_meta in (90, 180, 270):
+                if orient_meta == 90:
+                    frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+                elif orient_meta == 180:
+                    frame = cv2.rotate(frame, cv2.ROTATE_180)
+                elif orient_meta == 270:
+                    frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+
+            timestamp = frame_index / fps
+            frame_index += 1
+
+            results: Any = pose.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            kinect_frame = usable_kinect_frame(
+                results,
+                settings.AI_MIN_VISIBILITY,
+                settings.AI_CAMERA_PITCH_DEG,
+            )
+            recorder.add_frame(timestamp, kinect_frame)
+            if recorder.duration > MAX_CLIP_SECONDS:
+                break
+    finally:
+        cap.release()
+        pose.close()
+
+    return _evaluate_recorder(runtime, recorder, expected_exercise=expected_exercise)
+

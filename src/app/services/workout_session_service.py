@@ -1,0 +1,324 @@
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
+from app.db.database import SessionLocal
+from app.models.user import User, UserRole
+from app.models.workout_attempt import WorkoutAttempt
+from app.models.workout_session import SessionMode, SessionStatus, WorkoutSession
+from app.repositories import exercise_repository, workout_session_repository
+from app.services import ai_service
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_expected_exercise(
+    db: Session,
+    expected_exercise_code: str | None,
+) -> tuple[str | None, int | None]:
+    if expected_exercise_code is None or not expected_exercise_code.strip():
+        return None, None
+    normalized = expected_exercise_code.strip().upper()
+    exercise = exercise_repository.get_by_code(db, normalized)
+    if exercise is None:
+        raise BadRequestError(f"Exercise '{normalized}' does not exist.")
+    return exercise.code, exercise.id
+
+
+def _ensure_session_access(
+    session: WorkoutSession,
+    current_user: User,
+    *,
+    owner_only: bool = False,
+) -> None:
+    if session.user_id == current_user.id:
+        return
+    if not owner_only and current_user.role == UserRole.ADMIN:
+        return
+    raise ForbiddenError("You do not have permission to access this workout session.")
+
+
+def _build_attempt_from_result(
+    *,
+    session_id: int,
+    attempt_index: int,
+    result: dict[str, Any],
+) -> WorkoutAttempt:
+    assessment: dict[str, Any] | None = result.get("assessment")
+    error_info: dict[str, Any] | None = assessment.get("error") if assessment else None
+
+    return WorkoutAttempt(
+        session_id=session_id,
+        attempt_index=attempt_index,
+        duration_seconds=float(result.get("duration_seconds", 0.0)),
+        visible_ratio=float(result.get("visible_ratio", 0.0)),
+        skipped_reason=result.get("skipped"),
+        detected_exercise_code=assessment.get("exercise") if assessment else None,
+        exercise_name=assessment.get("exercise_name") if assessment else None,
+        exercise_confidence=assessment.get("exercise_confidence") if assessment else None,
+        verdict=assessment.get("verdict") if assessment else None,
+        passed=assessment.get("passed") if assessment else None,
+        score=assessment.get("score") if assessment else None,
+        grade=assessment.get("grade") if assessment else None,
+        correctness=assessment.get("correctness") if assessment else None,
+        quality=assessment.get("quality") if assessment else None,
+        error_type=error_info.get("error_type") if error_info else None,
+        body_part=error_info.get("body_part") if error_info else None,
+        severity=error_info.get("severity") if error_info else None,
+        error_detail=error_info,
+        warnings=assessment.get("warnings", []) if assessment else [],
+        raw_assessment=assessment,
+    )
+
+
+def _recompute_session_aggregates(db: Session, session: WorkoutSession) -> None:
+    db.refresh(session)
+    attempts = session.attempts
+    assessed = [
+        attempt
+        for attempt in attempts
+        if attempt.skipped_reason is None and attempt.passed is not None
+    ]
+
+    session.total_reps = len(attempts)
+    session.valid_reps = len(assessed)
+    session.correct_reps = sum(1 for attempt in assessed if attempt.passed)
+    session.duration_seconds = round(sum(attempt.duration_seconds for attempt in attempts), 2)
+
+    scores = [attempt.score for attempt in assessed if attempt.score is not None]
+    session.score = round(sum(scores) / len(scores), 1) if scores else None
+    session.is_correct = (
+        (session.correct_reps * 2 >= session.valid_reps)
+        if session.valid_reps > 0
+        else None
+    )
+
+    detected_codes = [
+        attempt.detected_exercise_code
+        for attempt in attempts
+        if attempt.detected_exercise_code
+    ]
+    if detected_codes:
+        most_common_code = Counter(detected_codes).most_common(1)[0][0]
+        session.detected_exercise_code = most_common_code
+        if session.exercise_id is None:
+            matched = exercise_repository.get_by_code(db, most_common_code)
+            if matched is not None:
+                session.exercise_id = matched.id
+
+    session.errors_detail = [
+        {
+            "attempt_index": attempt.attempt_index,
+            "duration_seconds": attempt.duration_seconds,
+            "visible_ratio": attempt.visible_ratio,
+            "skipped": attempt.skipped_reason,
+            "detected_exercise": attempt.detected_exercise_code,
+            "verdict": attempt.verdict,
+            "passed": attempt.passed,
+            "score": attempt.score,
+            "grade": attempt.grade,
+            "warnings": attempt.warnings,
+            "error": attempt.error_detail,
+        }
+        for attempt in attempts
+    ]
+
+
+def create_realtime_session(
+    db: Session,
+    *,
+    current_user: User,
+    expected_exercise_code: str | None = None,
+) -> WorkoutSession:
+    normalized_code, exercise_id = _resolve_expected_exercise(db, expected_exercise_code)
+    return workout_session_repository.create_session(
+        db,
+        user_id=current_user.id,
+        exercise_id=exercise_id,
+        expected_exercise_code=normalized_code,
+        mode=SessionMode.REALTIME,
+        status=SessionStatus.IN_PROGRESS,
+    )
+
+
+def get_session_for_attempt(
+    db: Session,
+    *,
+    session_id: int,
+    current_user: User,
+    override_expected_code: str | None = None,
+) -> tuple[WorkoutSession, int, str | None]:
+    session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
+    if session is None:
+        raise NotFoundError(f"Workout session {session_id} not found.")
+    _ensure_session_access(session, current_user, owner_only=True)
+
+    if session.mode != SessionMode.REALTIME:
+        raise BadRequestError("Attempts can only be submitted to realtime sessions.")
+    if session.status != SessionStatus.IN_PROGRESS:
+        raise BadRequestError(f"Session is already {session.status.value}.")
+
+    expected_code = session.expected_exercise_code
+    if override_expected_code is not None and override_expected_code.strip():
+        expected_code, _ = _resolve_expected_exercise(db, override_expected_code)
+
+    next_index = len(session.attempts) + 1
+    return session, next_index, expected_code
+
+
+def record_attempt_result(
+    db: Session,
+    *,
+    session: WorkoutSession,
+    attempt_index: int,
+    result: dict[str, Any],
+) -> tuple[WorkoutAttempt, WorkoutSession]:
+    attempt = _build_attempt_from_result(
+        session_id=session.id,
+        attempt_index=attempt_index,
+        result=result,
+    )
+    workout_session_repository.add_attempt(db, attempt)
+    _recompute_session_aggregates(db, session)
+    updated_session = workout_session_repository.save_session(db, session)
+    return attempt, updated_session
+
+
+def complete_realtime_session(
+    db: Session,
+    *,
+    session_id: int,
+    current_user: User,
+) -> WorkoutSession:
+    session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
+    if session is None:
+        raise NotFoundError(f"Workout session {session_id} not found.")
+    _ensure_session_access(session, current_user, owner_only=True)
+
+    if session.mode != SessionMode.REALTIME:
+        raise BadRequestError("Only realtime sessions can be completed manually.")
+    if session.status == SessionStatus.COMPLETED:
+        return session
+    if session.status != SessionStatus.IN_PROGRESS:
+        raise BadRequestError(f"Cannot complete session in '{session.status.value}' status.")
+
+    _recompute_session_aggregates(db, session)
+    session.status = SessionStatus.COMPLETED
+    session.completed_at = datetime.now(timezone.utc)
+    return workout_session_repository.save_session(db, session)
+
+
+def create_offline_video_session(
+    db: Session,
+    *,
+    current_user: User,
+    video_url: str,
+    expected_exercise_code: str | None = None,
+) -> WorkoutSession:
+    normalized_code, exercise_id = _resolve_expected_exercise(db, expected_exercise_code)
+    return workout_session_repository.create_session(
+        db,
+        user_id=current_user.id,
+        exercise_id=exercise_id,
+        expected_exercise_code=normalized_code,
+        mode=SessionMode.OFFLINE_VIDEO,
+        status=SessionStatus.PROCESSING,
+        video_url=video_url,
+    )
+
+
+def process_video_session_background(
+    *,
+    session_id: int,
+    video_path: Path,
+    expected_exercise_code: str | None,
+    runtime: ai_service.AIRuntime,
+) -> None:
+    with SessionLocal() as db:
+        session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
+        if session is None:
+            logger.error("Background video task: session %s not found.", session_id)
+            return
+
+        try:
+            result = ai_service.assess_video(
+                runtime,
+                video_path=video_path,
+                expected_exercise=expected_exercise_code,
+            )
+            attempt = _build_attempt_from_result(
+                session_id=session.id,
+                attempt_index=1,
+                result=result,
+            )
+            workout_session_repository.add_attempt(db, attempt)
+            _recompute_session_aggregates(db, session)
+
+            if attempt.skipped_reason:
+                session.status = SessionStatus.FAILED
+                session.error_message = attempt.skipped_reason
+            else:
+                session.status = SessionStatus.COMPLETED
+            session.completed_at = datetime.now(timezone.utc)
+            workout_session_repository.save_session(db, session)
+        except Exception as exc:
+            logger.exception("Failed processing video for session %s", session_id)
+            session.status = SessionStatus.FAILED
+            session.error_message = str(exc)
+            session.completed_at = datetime.now(timezone.utc)
+            workout_session_repository.save_session(db, session)
+
+
+def list_user_sessions(
+    db: Session,
+    *,
+    user_id: int | None = None,
+    exercise_code: str | None = None,
+    mode: SessionMode | None = None,
+    status: SessionStatus | None = None,
+    skip: int = 0,
+    limit: int = 100,
+) -> list[WorkoutSession]:
+    return workout_session_repository.list_sessions(
+        db,
+        skip=skip,
+        limit=limit,
+        user_id=user_id,
+        exercise_code=exercise_code,
+        mode=mode,
+        status=status,
+    )
+
+
+def get_session_detail(
+    db: Session,
+    *,
+    session_id: int,
+    current_user: User,
+) -> WorkoutSession:
+    session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
+    if session is None:
+        raise NotFoundError(f"Workout session {session_id} not found.")
+    _ensure_session_access(session, current_user, owner_only=False)
+    return session
+
+
+def update_session_notes(
+    db: Session,
+    *,
+    session_id: int,
+    notes: str | None,
+) -> WorkoutSession:
+    session = workout_session_repository.get_by_id(db, session_id)
+    if session is None:
+        raise NotFoundError(f"Workout session {session_id} not found.")
+    session.notes = notes.strip() if notes is not None and notes.strip() else None
+    return workout_session_repository.save_session(db, session)
+
