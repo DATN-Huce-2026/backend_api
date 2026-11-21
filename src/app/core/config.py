@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: list[str]
 
     # AI Model & Video Upload
-    AI_MODEL_PATH: str = "D:/physiotherapy_multi_task_learning/artifacts/Model v11/best_model.pt"
+    AI_MODEL_PATH: str = "../physiotherapy_multi_task_learning/artifacts/Model v11/best_model.pt"
     AI_PASS_SCORE: float = 40.0
     AI_MIN_ERROR_CONFIDENCE: float = 0.40
     AI_QUALITY_WEIGHT: float = 0.3
@@ -37,12 +37,12 @@ class Settings(BaseSettings):
     @property
     def resolved_model_path(self) -> Path:
         path = Path(self.AI_MODEL_PATH)
-        return path if path.is_absolute() else BASE_DIR / path
+        return (path if path.is_absolute() else BASE_DIR / path).resolve()
 
     @property
     def resolved_upload_dir(self) -> Path:
         path = Path(self.UPLOAD_DIR)
-        return path if path.is_absolute() else BASE_DIR / path
+        return (path if path.is_absolute() else BASE_DIR / path).resolve()
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
