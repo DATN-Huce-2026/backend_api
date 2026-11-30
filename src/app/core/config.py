@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = "uploads/videos"
     MAX_VIDEO_SIZE_MB: int = 100
 
+    # Object Storage (local | s3)
+    STORAGE_BACKEND: str = "local"
+    S3_ENDPOINT_URL: str = "http://localhost:9000"
+    S3_PUBLIC_ENDPOINT_URL: str | None = None
+    S3_ACCESS_KEY: str = "admin"
+    S3_SECRET_KEY: str = "admin123"
+    S3_BUCKET_NAME: str = "physio-videos"
+    S3_REGION: str = "us-east-1"
+    S3_PRESIGNED_EXPIRE_SECONDS: int = 900
+
     @property
     def resolved_model_path(self) -> Path:
         path = Path(self.AI_MODEL_PATH)

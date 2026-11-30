@@ -240,40 +240,45 @@ def process_video_session_background(
     video_path: Path,
     expected_exercise_code: str | None,
     runtime: ai_service.AIRuntime,
+    cleanup_video_file: bool = False,
 ) -> None:
-    with SessionLocal() as db:
-        session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
-        if session is None:
-            logger.error("Background video task: session %s not found.", session_id)
-            return
+    try:
+        with SessionLocal() as db:
+            session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
+            if session is None:
+                logger.error("Background video task: session %s not found.", session_id)
+                return
 
-        try:
-            result = ai_service.assess_video(
-                runtime,
-                video_path=video_path,
-                expected_exercise=expected_exercise_code,
-            )
-            attempt = _build_attempt_from_result(
-                session_id=session.id,
-                attempt_index=1,
-                result=result,
-            )
-            workout_session_repository.add_attempt(db, attempt)
-            _recompute_session_aggregates(db, session)
+            try:
+                result = ai_service.assess_video(
+                    runtime,
+                    video_path=video_path,
+                    expected_exercise=expected_exercise_code,
+                )
+                attempt = _build_attempt_from_result(
+                    session_id=session.id,
+                    attempt_index=1,
+                    result=result,
+                )
+                workout_session_repository.add_attempt(db, attempt)
+                _recompute_session_aggregates(db, session)
 
-            if attempt.skipped_reason:
+                if attempt.skipped_reason:
+                    session.status = SessionStatus.FAILED
+                    session.error_message = attempt.skipped_reason
+                else:
+                    session.status = SessionStatus.COMPLETED
+                session.completed_at = datetime.now(timezone.utc)
+                workout_session_repository.save_session(db, session)
+            except Exception as exc:
+                logger.exception("Failed processing video for session %s", session_id)
                 session.status = SessionStatus.FAILED
-                session.error_message = attempt.skipped_reason
-            else:
-                session.status = SessionStatus.COMPLETED
-            session.completed_at = datetime.now(timezone.utc)
-            workout_session_repository.save_session(db, session)
-        except Exception as exc:
-            logger.exception("Failed processing video for session %s", session_id)
-            session.status = SessionStatus.FAILED
-            session.error_message = str(exc)
-            session.completed_at = datetime.now(timezone.utc)
-            workout_session_repository.save_session(db, session)
+                session.error_message = str(exc)
+                session.completed_at = datetime.now(timezone.utc)
+                workout_session_repository.save_session(db, session)
+    finally:
+        if cleanup_video_file:
+            video_path.unlink(missing_ok=True)
 
 
 def list_user_sessions(
@@ -321,4 +326,19 @@ def update_session_notes(
         raise NotFoundError(f"Workout session {session_id} not found.")
     session.notes = notes.strip() if notes is not None and notes.strip() else None
     return workout_session_repository.save_session(db, session)
+
+
+def get_session_video_object_key(
+    db: Session,
+    *,
+    session_id: int,
+    current_user: User,
+) -> str:
+    session = workout_session_repository.get_by_id(db, session_id)
+    if session is None:
+        raise NotFoundError(f"Workout session {session_id} not found.")
+    _ensure_session_access(session, current_user, owner_only=False)
+    if not session.video_url:
+        raise NotFoundError(f"Workout session {session_id} does not have a video.")
+    return session.video_url
 

@@ -1,6 +1,6 @@
-# Docker Infrastructure (PostgreSQL + Adminer)
+# Docker Infrastructure (PostgreSQL + Adminer + MinIO)
 
-Thư mục này chứa cấu hình Docker để chạy PostgreSQL cho backend FastAPI trong giai đoạn phát triển.
+Thư mục này chứa cấu hình Docker để chạy PostgreSQL, Adminer và MinIO Object Storage cho backend FastAPI trong giai đoạn phát triển.
 
 ## 1. Cấu hình biến môi trường
 
@@ -53,4 +53,12 @@ Sau khi chạy `docker compose up -d`, mở `http://localhost:8080` và đăng n
   ```text
   postgresql+psycopg2://physio_user:physio_password_123@db:5432/physio_db
   ```
+
+## 5. Xem video trên Object Storage (MinIO Console)
+
+Sau khi chạy `docker compose up -d`, mở `http://localhost:9001` và đăng nhập với thông tin:
+
+* **Username:** `admin` (theo `MINIO_ROOT_USER` trong `.env`)
+* **Password:** `admin123` (theo `MINIO_ROOT_PASSWORD` trong `.env`)
+* **S3 API Endpoint:** `http://localhost:9000` (backend tự động tạo bucket `physio-videos` khi khởi động)
 

@@ -10,12 +10,14 @@ from app.core.exceptions import AppError
 from app.db.init_db import init_db
 from app.routers import auth, exercises, sessions, users
 from app.services.ai_service import init_ai_runtime
+from app.services.storage_service import init_storage_service
 
 
 @asynccontextmanager
 async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     init_db()
     fastapi_app.state.ai_runtime = init_ai_runtime()
+    fastapi_app.state.storage_service = init_storage_service()
     yield
 
 

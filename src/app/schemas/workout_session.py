@@ -98,3 +98,9 @@ class AttemptSubmitResponse(BaseModel):
     attempt: WorkoutAttemptResponse
     session: WorkoutSessionResponse
 
+
+class SessionVideoUrlResponse(BaseModel):
+    video_url: str
+    expires_in: int | None = None
+    storage_backend: str
+

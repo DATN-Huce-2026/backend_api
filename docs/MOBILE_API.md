@@ -296,7 +296,7 @@ Quy trình gọi API:
     "correct_reps": 0,
     "errors_detail": [],
     "duration_seconds": 0.0,
-    "video_url": "uploads/videos/96660a4f11214356a5ec7aab91eb2bd8.mp4",
+    "video_url": "videos/user_1/96660a4f11214356a5ec7aab91eb2bd8.mp4",
     "error_message": null,
     "notes": null,
     "created_at": "2026-11-21T06:57:10.775066Z",
@@ -391,6 +391,21 @@ Quy trình gọi API:
   }
   ```
 
+#### C3. Lấy link xem lại Video đã upload (Presigned URL)
+- **Endpoint:** `GET /api/sessions/{session_id}/video-url`
+- **Auth:** Có (chủ sở hữu session hoặc `admin`)
+- **Path Param:** `session_id` (`int`)
+- **Response `200 OK`:**
+  ```json
+  {
+    "video_url": "http://localhost:9000/physio-videos/videos/user_1/96660a4f....mp4?X-Amz-Algorithm=...",
+    "expires_in": 900,
+    "storage_backend": "s3"
+  }
+  ```
+  - Dùng `video_url` này gắn trực tiếp vào video player trên Mobile để phát lại (hết hạn sau `expires_in` giây, mặc định 15 phút).
+  - Nếu `storage_backend` là `"local"`, `video_url` là `/api/sessions/{session_id}/video` (khi gọi cần đính kèm Header `Authorization: Bearer <token>`).
+
 ---
 
 ## 5. API dành riêng cho Admin / Bác sĩ (`role == "admin"`)
@@ -440,6 +455,6 @@ Model có **3 trạng thái** ở `verdict` (không phải chỉ 2 trạng thái
 - `"CHƯA CHẤM"` (`passed = null`, `score = null`): Xảy ra khi người dùng chọn `expected_exercise_code` là bài A (`ELK`) nhưng lại tập sang bài B (`RTK`). UI nên hiện cảnh báo từ `warnings[0]` thay vì hiện 0 điểm.
 
 ### 6.4. Tính năng Backend hiện chưa mở (để Mobile team biết trước)
-- **Phát lại video từ `video_url`:** Hiện video upload đang lưu ở thư mục local trên server (`uploads/videos/...`), Backend chưa mở API stream/tải video về Mobile. Nếu màn hình Lịch sử trên Mobile cần phát lại video đã quay, cần báo Backend mở thêm endpoint `GET /api/sessions/{id}/video`.
 - **Chưa có API đăng ký tự do / đổi mật khẩu:** Tài khoản bệnh nhân hiện do Admin/Bác sĩ cấp qua `POST /api/users`.
+- **Lưu ý nếu xem video qua MinIO LAN/Emulator:** Khi gọi `GET /api/sessions/{id}/video-url`, Backend cần cấu hình `S3_PUBLIC_ENDPOINT_URL` đúng IP LAN/Emulator để link Presigned URL mở được từ điện thoại.
 

@@ -9,6 +9,7 @@ from app.db.database import get_db
 from app.models.user import User, UserRole
 from app.repositories import user_repository
 from app.services.ai_service import AIRuntime
+from app.services.storage_service import StorageService
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -42,5 +43,9 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
 
 def get_ai_runtime(request: Request) -> AIRuntime:
     return request.app.state.ai_runtime
+
+
+def get_storage_service(request: Request) -> StorageService:
+    return request.app.state.storage_service
 
 
