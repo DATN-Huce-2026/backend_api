@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -7,7 +9,9 @@ from app.models.workout_attempt import WorkoutAttempt
 from app.models.workout_session import SessionMode, SessionStatus, WorkoutSession
 
 
-def get_by_id(db: Session, session_id: int, *, with_attempts: bool = False) -> WorkoutSession | None:
+def get_by_id(
+    db: Session, session_id: int, *, with_attempts: bool = False
+) -> WorkoutSession | None:
     if not with_attempts:
         return db.get(WorkoutSession, session_id)
     stmt = (
@@ -28,7 +32,9 @@ def list_sessions(
     mode: SessionMode | None = None,
     status: SessionStatus | None = None,
 ) -> list[WorkoutSession]:
-    stmt = select(WorkoutSession).order_by(WorkoutSession.created_at.desc(), WorkoutSession.id.desc())
+    stmt = select(WorkoutSession).order_by(
+        WorkoutSession.created_at.desc(), WorkoutSession.id.desc()
+    )
     if user_id is not None:
         stmt = stmt.where(WorkoutSession.user_id == user_id)
     if exercise_code is not None:
@@ -44,6 +50,28 @@ def list_sessions(
     return list(db.scalars(stmt.offset(skip).limit(limit)).all())
 
 
+def list_by_user_between(
+    db: Session,
+    *,
+    user_id: int,
+    start: datetime,
+    end: datetime,
+    with_attempts: bool = False,
+) -> list[WorkoutSession]:
+    stmt = select(WorkoutSession).where(
+        WorkoutSession.user_id == user_id,
+        WorkoutSession.created_at >= start,
+        WorkoutSession.created_at < end,
+    )
+    if with_attempts:
+        stmt = stmt.options(selectinload(WorkoutSession.attempts))
+    return list(db.scalars(stmt).all())
+
+
+def refresh(db: Session, session: WorkoutSession) -> None:
+    db.refresh(session)
+
+
 def create_session(
     db: Session,
     *,
@@ -53,6 +81,8 @@ def create_session(
     mode: SessionMode = SessionMode.REALTIME,
     status: SessionStatus = SessionStatus.IN_PROGRESS,
     video_url: str | None = None,
+    prescription_id: int | None = None,
+    pass_score: float | None = None,
 ) -> WorkoutSession:
     session = WorkoutSession(
         user_id=user_id,
@@ -61,6 +91,8 @@ def create_session(
         mode=mode,
         status=status,
         video_url=video_url,
+        prescription_id=prescription_id,
+        pass_score=pass_score,
     )
     db.add(session)
     db.commit()
@@ -80,4 +112,3 @@ def save_session(db: Session, session: WorkoutSession) -> WorkoutSession:
     db.commit()
     db.refresh(session)
     return session
-

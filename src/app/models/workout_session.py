@@ -4,7 +4,17 @@ import enum
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, DateTime, Enum, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -42,8 +52,16 @@ class WorkoutSession(Base):
         index=True,
         nullable=True,
     )
-    expected_exercise_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    detected_exercise_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prescription_id: Mapped[int | None] = mapped_column(
+        ForeignKey("prescriptions.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    pass_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    expected_exercise_code: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
+    detected_exercise_code: Mapped[str | None] = mapped_column(
+        String(64), nullable=True
+    )
     mode: Mapped[SessionMode] = mapped_column(
         Enum(
             SessionMode,

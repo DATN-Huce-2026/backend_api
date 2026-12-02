@@ -15,15 +15,19 @@ def create_user(db: Session, payload: UserCreate, *, created_by: User) -> User:
 
     if user_repository.get_by_username(db, username) is not None:
         raise ConflictError(f"Username '{username}' already exists.")
+    if created_by.role == UserRole.DOCTOR and payload.role != UserRole.PATIENT:
+        raise BadRequestError("Doctors can only create patient accounts.")
 
-    return user_repository.create(
+    user = user_repository.create(
         db,
         username=username,
         full_name=full_name,
         password_hash=hash_password(payload.password),
         role=payload.role,
         created_by_id=created_by.id,
+        patient_doctor_id=created_by.id if created_by.role == UserRole.DOCTOR else None,
     )
+    return user
 
 
 def list_users(
@@ -51,4 +55,3 @@ def update_user_status(
         raise BadRequestError("Cannot lock your own admin account.")
 
     return user_repository.update_status(db, target_user, is_active)
-

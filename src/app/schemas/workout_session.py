@@ -10,6 +10,7 @@ from app.models.workout_session import SessionMode, SessionStatus
 
 class SessionCreateRequest(BaseModel):
     expected_exercise_code: str | None = Field(default=None, max_length=64)
+    prescription_id: int | None = None
 
 
 class AttemptSkeletonRequest(BaseModel):
@@ -26,7 +27,9 @@ class AttemptSkeletonRequest(BaseModel):
             raise ValueError("timestamps and landmarks must have the same length.")
         for frame_idx, frame in enumerate(self.landmarks):
             if len(frame) != 33:
-                raise ValueError(f"Frame {frame_idx} must contain 33 MediaPipe landmarks.")
+                raise ValueError(
+                    f"Frame {frame_idx} must contain 33 MediaPipe landmarks."
+                )
             for lm_idx, lm in enumerate(frame):
                 if len(lm) not in (3, 4):
                     raise ValueError(
@@ -72,6 +75,8 @@ class WorkoutSessionResponse(BaseModel):
     id: int
     user_id: int
     exercise_id: int | None
+    prescription_id: int | None
+    pass_score: float | None
     expected_exercise_code: str | None
     detected_exercise_code: str | None
     mode: SessionMode
@@ -103,4 +108,3 @@ class SessionVideoUrlResponse(BaseModel):
     video_url: str
     expires_in: int | None = None
     storage_backend: str
-

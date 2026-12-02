@@ -25,12 +25,14 @@ def create(
     name: str,
     description: str | None = None,
     guide_url: str | None = None,
+    common_errors: dict[str, str] | None = None,
 ) -> Exercise:
     exercise = Exercise(
         code=code,
         name=name,
         description=description,
         guide_url=guide_url,
+        common_errors=common_errors or {},
     )
     db.add(exercise)
     db.commit()
@@ -45,4 +47,3 @@ def update(db: Session, exercise: Exercise, updates: dict[str, object]) -> Exerc
     db.commit()
     db.refresh(exercise)
     return exercise
-
