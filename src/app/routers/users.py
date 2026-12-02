@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import get_db
 from app.models.user import User, UserRole
-from app.routers.dependencies import require_admin
+from app.routers.dependencies import require_admin, require_clinician
 from app.schemas.user import UserCreate, UserResponse, UserStatusUpdate
 from app.services import user_service
 
@@ -14,9 +14,9 @@ router = APIRouter(prefix="/api/users", tags=["Users (Admin)"])
 def create_user(
     payload: UserCreate,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(require_admin),
+    current_actor: User = Depends(require_clinician),
 ) -> User:
-    return user_service.create_user(db, payload, created_by=current_admin)
+    return user_service.create_user(db, payload, created_by=current_actor)
 
 
 @router.get("", response_model=list[UserResponse])
@@ -43,4 +43,3 @@ def update_user_status(
         is_active=payload.is_active,
         current_admin=current_admin,
     )
-

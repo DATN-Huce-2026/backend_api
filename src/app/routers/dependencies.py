@@ -41,11 +41,15 @@ def require_admin(current_user: User = Depends(get_current_user)) -> User:
     return current_user
 
 
+def require_clinician(current_user: User = Depends(get_current_user)) -> User:
+    if current_user.role not in (UserRole.ADMIN, UserRole.DOCTOR):
+        raise ForbiddenError("Clinician privileges required.")
+    return current_user
+
+
 def get_ai_runtime(request: Request) -> AIRuntime:
     return request.app.state.ai_runtime
 
 
 def get_storage_service(request: Request) -> StorageService:
     return request.app.state.storage_service
-
-

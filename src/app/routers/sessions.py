@@ -3,7 +3,16 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    Query,
+    UploadFile,
+    status,
+)
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy.orm import Session
@@ -18,6 +27,7 @@ from app.routers.dependencies import (
     get_current_user,
     get_storage_service,
     require_admin,
+    require_clinician,
 )
 from app.schemas.workout_session import (
     AttemptSkeletonRequest,
@@ -74,7 +84,9 @@ async def _save_temp_video(upload: UploadFile) -> tuple[Path, str, str | None]:
     return temp_path, filename, content_type
 
 
-@router.post("", response_model=WorkoutSessionResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "", response_model=WorkoutSessionResponse, status_code=status.HTTP_201_CREATED
+)
 def create_realtime_session(
     payload: SessionCreateRequest,
     db: Session = Depends(get_db),
@@ -84,6 +96,7 @@ def create_realtime_session(
         db,
         current_user=current_user,
         expected_exercise_code=payload.expected_exercise_code,
+        prescription_id=payload.prescription_id,
     )
 
 
@@ -95,11 +108,13 @@ async def submit_skeleton_attempt(
     current_user: User = Depends(get_current_user),
     runtime: ai_service.AIRuntime = Depends(get_ai_runtime),
 ) -> AttemptSubmitResponse:
-    session, attempt_index, expected_code = workout_session_service.get_session_for_attempt(
-        db,
-        session_id=session_id,
-        current_user=current_user,
-        override_expected_code=payload.expected_exercise_code,
+    session, attempt_index, expected_code, pass_score = (
+        workout_session_service.get_session_for_attempt(
+            db,
+            session_id=session_id,
+            current_user=current_user,
+            override_expected_code=payload.expected_exercise_code,
+        )
     )
     result = await run_in_threadpool(
         ai_service.assess_skeleton,
@@ -107,6 +122,7 @@ async def submit_skeleton_attempt(
         timestamps=payload.timestamps,
         landmarks=payload.landmarks,
         expected_exercise=expected_code,
+        pass_score=pass_score,
     )
     attempt, updated_session = workout_session_service.record_attempt_result(
         db,
@@ -139,6 +155,7 @@ async def upload_offline_video(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     expected_exercise_code: str | None = Form(default=None),
+    prescription_id: int | None = Form(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
     runtime: ai_service.AIRuntime = Depends(get_ai_runtime),
@@ -146,6 +163,7 @@ async def upload_offline_video(
 ) -> WorkoutSession:
     # Fail fast before writing large uploads if model checkpoint is missing
     runtime.ensure_loaded()
+    ai_service.ensure_video_dependencies()
     temp_path, filename, content_type = await _save_temp_video(file)
     object_key = f"videos/user_{current_user.id}/{filename}"
 
@@ -166,6 +184,7 @@ async def upload_offline_video(
             current_user=current_user,
             video_url=stored_key,
             expected_exercise_code=expected_exercise_code,
+            prescription_id=prescription_id,
         )
     except Exception:
         if cleanup_after_ai:
@@ -277,7 +296,9 @@ def stream_session_video(
         return FileResponse(path=file_path)
 
     presigned_url, _ = storage.get_video_url(object_key, session_id=session_id)
-    return RedirectResponse(url=presigned_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+    return RedirectResponse(
+        url=presigned_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT
+    )
 
 
 @router.patch("/{session_id}/notes", response_model=WorkoutSessionResponse)
@@ -285,10 +306,11 @@ def update_session_notes(
     session_id: int,
     payload: SessionNotesUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_admin),
+    actor: User = Depends(require_clinician),
 ) -> WorkoutSession:
     return workout_session_service.update_session_notes(
         db,
         session_id=session_id,
         notes=payload.notes,
+        actor=actor,
     )

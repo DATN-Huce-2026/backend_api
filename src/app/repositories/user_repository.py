@@ -1,6 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.patient_profile import PatientProfile
 from app.models.user import User, UserRole
 
 
@@ -33,6 +34,7 @@ def create(
     password_hash: str,
     role: UserRole,
     created_by_id: int | None = None,
+    patient_doctor_id: int | None = None,
 ) -> User:
     user = User(
         username=username,
@@ -43,6 +45,9 @@ def create(
         created_by_id=created_by_id,
     )
     db.add(user)
+    db.flush()
+    if role == UserRole.PATIENT:
+        db.add(PatientProfile(patient_id=user.id, doctor_id=patient_doctor_id))
     db.commit()
     db.refresh(user)
     return user
@@ -54,4 +59,3 @@ def update_status(db: Session, user: User, is_active: bool) -> User:
     db.commit()
     db.refresh(user)
     return user
-

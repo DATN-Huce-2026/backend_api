@@ -32,6 +32,7 @@ def create_exercise(db: Session, payload: ExerciseCreate) -> Exercise:
         name=name,
         description=payload.description,
         guide_url=payload.guide_url,
+        common_errors=payload.common_errors,
     )
 
 
@@ -62,5 +63,7 @@ def update_exercise(
     if not updates:
         return exercise
 
-    return exercise_repository.update(db, exercise, updates)
+    if "common_errors" in updates and updates["common_errors"] is None:
+        raise BadRequestError("common_errors cannot be null.")
 
+    return exercise_repository.update(db, exercise, updates)

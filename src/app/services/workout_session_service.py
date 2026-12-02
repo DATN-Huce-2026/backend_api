@@ -14,7 +14,7 @@ from app.models.user import User, UserRole
 from app.models.workout_attempt import WorkoutAttempt
 from app.models.workout_session import SessionMode, SessionStatus, WorkoutSession
 from app.repositories import exercise_repository, workout_session_repository
-from app.services import ai_service
+from app.services import ai_service, patient_service, prescription_service
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +29,15 @@ def _resolve_expected_exercise(
     exercise = exercise_repository.get_by_code(db, normalized)
     if exercise is None:
         raise BadRequestError(f"Exercise '{normalized}' does not exist.")
+    if normalized not in ai_service.supported_exercise_codes():
+        raise BadRequestError(
+            f"Exercise '{normalized}' is not supported by the installed AI model."
+        )
     return exercise.code, exercise.id
 
 
 def _ensure_session_access(
+    db: Session,
     session: WorkoutSession,
     current_user: User,
     *,
@@ -42,7 +47,37 @@ def _ensure_session_access(
         return
     if not owner_only and current_user.role == UserRole.ADMIN:
         return
+    if not owner_only and current_user.role == UserRole.DOCTOR:
+        patient_service.ensure_patient_access(
+            db, session.user_id, current_user, clinician=True
+        )
+        return
     raise ForbiddenError("You do not have permission to access this workout session.")
+
+
+def _resolve_prescription(
+    db: Session,
+    *,
+    patient_id: int,
+    prescription_id: int | None,
+    expected_exercise_code: str | None,
+) -> tuple[str | None, int | None, int | None, float | None]:
+    code, exercise_id = _resolve_expected_exercise(db, expected_exercise_code)
+    if prescription_id is None:
+        return code, exercise_id, None, None
+    prescription = prescription_service.get_prescription(db, prescription_id)
+    if prescription.patient_id != patient_id or not prescription_service.is_scheduled(
+        prescription, datetime.now(prescription_service.LOCAL_TZ).date()
+    ):
+        raise BadRequestError("Prescription is not scheduled for this patient today.")
+    exercise = exercise_repository.get_by_id(db, prescription.exercise_id)
+    if exercise.code not in ai_service.supported_exercise_codes():
+        raise BadRequestError(
+            f"Exercise '{exercise.code}' is not supported by the installed AI model."
+        )
+    if code is not None and code != exercise.code:
+        raise BadRequestError("Expected exercise does not match prescription.")
+    return exercise.code, exercise.id, prescription.id, prescription.pass_score
 
 
 def _build_attempt_from_result(
@@ -62,7 +97,9 @@ def _build_attempt_from_result(
         skipped_reason=result.get("skipped"),
         detected_exercise_code=assessment.get("exercise") if assessment else None,
         exercise_name=assessment.get("exercise_name") if assessment else None,
-        exercise_confidence=assessment.get("exercise_confidence") if assessment else None,
+        exercise_confidence=assessment.get("exercise_confidence")
+        if assessment
+        else None,
         verdict=assessment.get("verdict") if assessment else None,
         passed=assessment.get("passed") if assessment else None,
         score=assessment.get("score") if assessment else None,
@@ -79,7 +116,7 @@ def _build_attempt_from_result(
 
 
 def _recompute_session_aggregates(db: Session, session: WorkoutSession) -> None:
-    db.refresh(session)
+    workout_session_repository.refresh(db, session)
     attempts = session.attempts
     assessed = [
         attempt
@@ -90,7 +127,9 @@ def _recompute_session_aggregates(db: Session, session: WorkoutSession) -> None:
     session.total_reps = len(attempts)
     session.valid_reps = len(assessed)
     session.correct_reps = sum(1 for attempt in assessed if attempt.passed)
-    session.duration_seconds = round(sum(attempt.duration_seconds for attempt in attempts), 2)
+    session.duration_seconds = round(
+        sum(attempt.duration_seconds for attempt in attempts), 2
+    )
 
     scores = [attempt.score for attempt in assessed if attempt.score is not None]
     session.score = round(sum(scores) / len(scores), 1) if scores else None
@@ -136,8 +175,14 @@ def create_realtime_session(
     *,
     current_user: User,
     expected_exercise_code: str | None = None,
+    prescription_id: int | None = None,
 ) -> WorkoutSession:
-    normalized_code, exercise_id = _resolve_expected_exercise(db, expected_exercise_code)
+    normalized_code, exercise_id, prescription_id, pass_score = _resolve_prescription(
+        db,
+        patient_id=current_user.id,
+        prescription_id=prescription_id,
+        expected_exercise_code=expected_exercise_code,
+    )
     return workout_session_repository.create_session(
         db,
         user_id=current_user.id,
@@ -145,6 +190,8 @@ def create_realtime_session(
         expected_exercise_code=normalized_code,
         mode=SessionMode.REALTIME,
         status=SessionStatus.IN_PROGRESS,
+        prescription_id=prescription_id,
+        pass_score=pass_score,
     )
 
 
@@ -154,11 +201,11 @@ def get_session_for_attempt(
     session_id: int,
     current_user: User,
     override_expected_code: str | None = None,
-) -> tuple[WorkoutSession, int, str | None]:
+) -> tuple[WorkoutSession, int, str | None, float | None]:
     session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
     if session is None:
         raise NotFoundError(f"Workout session {session_id} not found.")
-    _ensure_session_access(session, current_user, owner_only=True)
+    _ensure_session_access(db, session, current_user, owner_only=True)
 
     if session.mode != SessionMode.REALTIME:
         raise BadRequestError("Attempts can only be submitted to realtime sessions.")
@@ -168,9 +215,14 @@ def get_session_for_attempt(
     expected_code = session.expected_exercise_code
     if override_expected_code is not None and override_expected_code.strip():
         expected_code, _ = _resolve_expected_exercise(db, override_expected_code)
+        if (
+            session.prescription_id is not None
+            and expected_code != session.expected_exercise_code
+        ):
+            raise BadRequestError("Attempt exercise does not match prescription.")
 
     next_index = len(session.attempts) + 1
-    return session, next_index, expected_code
+    return session, next_index, expected_code, session.pass_score
 
 
 def record_attempt_result(
@@ -200,14 +252,16 @@ def complete_realtime_session(
     session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
     if session is None:
         raise NotFoundError(f"Workout session {session_id} not found.")
-    _ensure_session_access(session, current_user, owner_only=True)
+    _ensure_session_access(db, session, current_user, owner_only=True)
 
     if session.mode != SessionMode.REALTIME:
         raise BadRequestError("Only realtime sessions can be completed manually.")
     if session.status == SessionStatus.COMPLETED:
         return session
     if session.status != SessionStatus.IN_PROGRESS:
-        raise BadRequestError(f"Cannot complete session in '{session.status.value}' status.")
+        raise BadRequestError(
+            f"Cannot complete session in '{session.status.value}' status."
+        )
 
     _recompute_session_aggregates(db, session)
     session.status = SessionStatus.COMPLETED
@@ -221,8 +275,14 @@ def create_offline_video_session(
     current_user: User,
     video_url: str,
     expected_exercise_code: str | None = None,
+    prescription_id: int | None = None,
 ) -> WorkoutSession:
-    normalized_code, exercise_id = _resolve_expected_exercise(db, expected_exercise_code)
+    normalized_code, exercise_id, prescription_id, pass_score = _resolve_prescription(
+        db,
+        patient_id=current_user.id,
+        prescription_id=prescription_id,
+        expected_exercise_code=expected_exercise_code,
+    )
     return workout_session_repository.create_session(
         db,
         user_id=current_user.id,
@@ -231,6 +291,8 @@ def create_offline_video_session(
         mode=SessionMode.OFFLINE_VIDEO,
         status=SessionStatus.PROCESSING,
         video_url=video_url,
+        prescription_id=prescription_id,
+        pass_score=pass_score,
     )
 
 
@@ -244,7 +306,9 @@ def process_video_session_background(
 ) -> None:
     try:
         with SessionLocal() as db:
-            session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
+            session = workout_session_repository.get_by_id(
+                db, session_id, with_attempts=True
+            )
             if session is None:
                 logger.error("Background video task: session %s not found.", session_id)
                 return
@@ -254,6 +318,7 @@ def process_video_session_background(
                     runtime,
                     video_path=video_path,
                     expected_exercise=expected_exercise_code,
+                    pass_score=session.pass_score,
                 )
                 attempt = _build_attempt_from_result(
                     session_id=session.id,
@@ -311,7 +376,7 @@ def get_session_detail(
     session = workout_session_repository.get_by_id(db, session_id, with_attempts=True)
     if session is None:
         raise NotFoundError(f"Workout session {session_id} not found.")
-    _ensure_session_access(session, current_user, owner_only=False)
+    _ensure_session_access(db, session, current_user, owner_only=False)
     return session
 
 
@@ -320,10 +385,12 @@ def update_session_notes(
     *,
     session_id: int,
     notes: str | None,
+    actor: User,
 ) -> WorkoutSession:
     session = workout_session_repository.get_by_id(db, session_id)
     if session is None:
         raise NotFoundError(f"Workout session {session_id} not found.")
+    patient_service.ensure_patient_access(db, session.user_id, actor, clinician=True)
     session.notes = notes.strip() if notes is not None and notes.strip() else None
     return workout_session_repository.save_session(db, session)
 
@@ -337,8 +404,7 @@ def get_session_video_object_key(
     session = workout_session_repository.get_by_id(db, session_id)
     if session is None:
         raise NotFoundError(f"Workout session {session_id} not found.")
-    _ensure_session_access(session, current_user, owner_only=False)
+    _ensure_session_access(db, session, current_user, owner_only=False)
     if not session.video_url:
         raise NotFoundError(f"Workout session {session_id} does not have a video.")
     return session.video_url
-

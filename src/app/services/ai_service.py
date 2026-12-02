@@ -4,22 +4,11 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import cv2
-import mediapipe as mp
-import numpy as np
-from rehab_mtl.features.angles import NUM_ANGLES, transform_kinect_sequence_to_angles
-from rehab_mtl.inference.assessment import assess, load_descriptions
-from rehab_mtl.inference.mediapipe_to_kinect import (
-    KERAAL_FPS,
-    KIMORE_FPS,
-    REQUIRED_LANDMARKS,
-    mediapipe_world_to_kinect,
-)
-from rehab_mtl.inference.predictor import load_model, predict
-from rehab_mtl.inference.recorder import SkeletonRecorder, usable_kinect_frame
-from rehab_mtl.models.shared_backbone import KeraalSharedBackbone
+if TYPE_CHECKING:
+    from rehab_mtl.inference.recorder import SkeletonRecorder
+    from rehab_mtl.models.shared_backbone import KeraalSharedBackbone
 
 from app.core.config import settings
 from app.core.exceptions import BadRequestError, ServiceUnavailableError
@@ -30,6 +19,24 @@ MIN_CLIP_SECONDS = 3.0
 MAX_CLIP_SECONDS = 60.0
 MIN_VISIBLE_RATIO = 0.7
 MAX_INTERPOLATION_GAP_SECONDS = 0.5
+
+
+def supported_exercise_codes() -> set[str]:
+    try:
+        from rehab_mtl.datasets.label_maps import EXERCISE_TO_ID
+    except ModuleNotFoundError as exc:
+        raise ServiceUnavailableError("AI package is not installed.") from exc
+    return set(EXERCISE_TO_ID)
+
+
+def ensure_video_dependencies() -> None:
+    try:
+        import cv2  # noqa: F401
+        import mediapipe  # noqa: F401
+    except ModuleNotFoundError as exc:
+        raise ServiceUnavailableError(
+            "Video AI dependencies are not installed."
+        ) from exc
 
 
 @dataclass
@@ -52,18 +59,26 @@ class AIRuntime:
                     f"AI model checkpoint not found at '{self.model_path}'. "
                     "Please place Model v11 best_model.pt at the configured AI_MODEL_PATH."
                 )
+            try:
+                from rehab_mtl.inference.assessment import load_descriptions
+                from rehab_mtl.inference.predictor import load_model
+            except ModuleNotFoundError as exc:
+                raise ServiceUnavailableError(
+                    "AI dependencies are not installed."
+                ) from exc
             self.model = load_model(self.model_path)
             if not self.descriptions:
                 self.descriptions = load_descriptions()
-            logger.info("Loaded AI model from '%s' (input_dim=%s)", self.model_path, self.model.input_dim)
+            logger.info(
+                "Loaded AI model from '%s' (input_dim=%s)",
+                self.model_path,
+                self.model.input_dim,
+            )
             return self.model
 
 
 def init_ai_runtime() -> AIRuntime:
-    runtime = AIRuntime(
-        model_path=settings.resolved_model_path,
-        descriptions=load_descriptions(),
-    )
+    runtime = AIRuntime(model_path=settings.resolved_model_path)
     if runtime.model_path.is_file():
         runtime.ensure_loaded()
     else:
@@ -79,9 +94,19 @@ def _evaluate_recorder(
     recorder: SkeletonRecorder,
     *,
     expected_exercise: str | None = None,
+    pass_score: float | None = None,
 ) -> dict[str, Any]:
     """Chấm điểm một SkeletonRecorder cho 1 lần tập (dùng chung cho cả skeleton và video)."""
     model = runtime.ensure_loaded()
+    import numpy as np
+    from rehab_mtl.features.angles import (
+        NUM_ANGLES,
+        transform_kinect_sequence_to_angles,
+    )
+    from rehab_mtl.inference.assessment import assess
+    from rehab_mtl.inference.mediapipe_to_kinect import KERAAL_FPS, KIMORE_FPS
+    from rehab_mtl.inference.predictor import predict
+
     total = len(recorder)
     visible_ratio = recorder.visible_frames / total if total else 0.0
     attempt: dict[str, Any] = {
@@ -104,12 +129,17 @@ def _evaluate_recorder(
 
     try:
         if model.input_dim in (NUM_ANGLES, 12):
-            xyz = recorder.sequence_for_angles(max_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS)
+            xyz = recorder.sequence_for_angles(
+                max_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS
+            )
             xyz = xyz - xyz[0, 0].copy()
             features = transform_kinect_sequence_to_angles(xyz, target_length=90)[
                 :, : model.input_dim
             ]
-            if features.shape != (90, model.input_dim) or not np.isfinite(features).all():
+            if (
+                features.shape != (90, model.input_dim)
+                or not np.isfinite(features).all()
+            ):
                 raise ValueError("Chuỗi góc đầu vào không hợp lệ")
             probabilities, quality = predict(model, features)
         elif model.input_dim == 75:
@@ -124,12 +154,14 @@ def _evaluate_recorder(
         attempt["skipped"] = str(exc)
         return attempt
 
-    normalized_expected = expected_exercise.strip().upper() if expected_exercise else None
+    normalized_expected = (
+        expected_exercise.strip().upper() if expected_exercise else None
+    )
     result = assess(
         probabilities,
         quality if settings.AI_QUALITY_WEIGHT > 0 else None,
         expected_exercise=normalized_expected,
-        pass_score=settings.AI_PASS_SCORE,
+        pass_score=pass_score if pass_score is not None else settings.AI_PASS_SCORE,
         min_error_confidence=settings.AI_MIN_ERROR_CONFIDENCE,
         quality_weight=settings.AI_QUALITY_WEIGHT,
         scoring_mode=settings.AI_SCORING_MODE,
@@ -145,9 +177,17 @@ def assess_skeleton(
     timestamps: list[float],
     landmarks: list[list[list[float]]],
     expected_exercise: str | None = None,
+    pass_score: float | None = None,
 ) -> dict[str, Any]:
     """Chấm 1 lần tập từ chuỗi MediaPipe world landmarks [T, 33, 3|4] gửi từ client."""
     runtime.ensure_loaded()
+    import numpy as np
+    from rehab_mtl.inference.mediapipe_to_kinect import (
+        REQUIRED_LANDMARKS,
+        mediapipe_world_to_kinect,
+    )
+    from rehab_mtl.inference.recorder import SkeletonRecorder
+
     recorder = SkeletonRecorder(
         min_visibility=settings.AI_MIN_VISIBILITY,
         pitch_deg=settings.AI_CAMERA_PITCH_DEG,
@@ -171,7 +211,9 @@ def assess_skeleton(
             kinect_frame = mediapipe_world_to_kinect(xyz, settings.AI_CAMERA_PITCH_DEG)
             recorder.add_frame(timestamp, kinect_frame)
 
-    return _evaluate_recorder(runtime, recorder, expected_exercise=expected_exercise)
+    return _evaluate_recorder(
+        runtime, recorder, expected_exercise=expected_exercise, pass_score=pass_score
+    )
 
 
 def assess_video(
@@ -179,9 +221,15 @@ def assess_video(
     *,
     video_path: Path,
     expected_exercise: str | None = None,
+    pass_score: float | None = None,
 ) -> dict[str, Any]:
     """Đọc file video (3s-60s), trích xuất khung xương MediaPipe và chấm điểm."""
     runtime.ensure_loaded()
+    ensure_video_dependencies()
+    import cv2
+    import mediapipe as mp
+    from rehab_mtl.inference.recorder import SkeletonRecorder, usable_kinect_frame
+
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise BadRequestError("Cannot open uploaded video file.")
@@ -228,5 +276,6 @@ def assess_video(
         cap.release()
         pose.close()
 
-    return _evaluate_recorder(runtime, recorder, expected_exercise=expected_exercise)
-
+    return _evaluate_recorder(
+        runtime, recorder, expected_exercise=expected_exercise, pass_score=pass_score
+    )

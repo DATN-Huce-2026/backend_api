@@ -73,13 +73,13 @@ Tài liệu này mô tả toàn bộ API của hệ thống **Physio Rehab AI Ba
     "created_at": "2026-11-21T06:30:00Z"
   }
   ```
-  - `role`: `"patient"` hoặc `"admin"`.
+  - `role`: `"patient"`, `"doctor"` hoặc `"admin"`.
 
 ---
 
 ## 3. Danh sách bài tập (`Exercises`)
 
-Hiện tại hệ thống hỗ trợ 2 bài tập chuẩn: **`ELK`** và **`RTK`**.
+Danh mục được tạo sẵn với 8 mã: **`CTK`, `ELK`, `RTK`, `SFL`, `SFR`, `SAL`, `SAR`, `SFE`**. Danh mục bài tập không đồng nghĩa mọi mã đều được model AI hỗ trợ. Mapping AI trong môi trường đang kiểm tra hiện có `CTK`, `ELK`, `RTK`; các mã khác bị từ chối khi mở phiên có chỉ định bài đó. Môi trường test hiện chưa có checkpoint, nên endpoint chấm realtime và upload video trả `503` cho đến khi cấu hình model. Xem [CARE_API.md](CARE_API.md) để biết giới hạn triển khai và luồng bác sĩ.
 
 ### 3.1. Lấy danh sách bài tập
 - **Endpoint:** `GET /api/exercises`
@@ -98,6 +98,11 @@ Hiện tại hệ thống hỗ trợ 2 bài tập chuẩn: **`ELK`** và **`RTK`
       "name": "ELK - Kéo giãn bên (Étirement latéral)",
       "description": "Nghiêng thân mình sang bên kết hợp nâng tay kéo giãn.",
       "guide_url": null,
+      "common_errors": {
+        "Error1": "Tay đối diện không giữ dọc theo thân",
+        "Error2": "Thân chưa nghiêng đủ",
+        "Error3": "Tay phía trên chưa gập đúng"
+      },
       "created_at": "2026-11-21T06:00:00Z"
     },
     {
@@ -106,6 +111,11 @@ Hiện tại hệ thống hỗ trợ 2 bài tập chuẩn: **`ELK`** và **`RTK`
       "name": "RTK - Xoay thân (Rotation du tronc)",
       "description": "Giơ tay và xoay vặn thân trên sang hai bên.",
       "guide_url": null,
+      "common_errors": {
+        "Error1": "Hai tay nâng chưa đủ cao",
+        "Error2": "Mức xoay thân chưa đủ",
+        "Error3": "Thân bị nghiêng sang bên"
+      },
       "created_at": "2026-11-21T06:00:00Z"
     }
   ]
@@ -119,7 +129,98 @@ Hiện tại hệ thống hỗ trợ 2 bài tập chuẩn: **`ELK`** và **`RTK`
 
 ---
 
-## 4. Tập luyện & Chấm điểm AI (`Workout Sessions`)
+## 4. Hồ sơ bệnh nhân và phác đồ tập
+
+Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ đọc hồ sơ và phác đồ của chính mình. Bác sĩ/admin dùng các endpoint quản trị ở [CARE_API.md](CARE_API.md).
+
+### 4.1. Đọc hồ sơ của tôi
+- **Endpoint:** `GET /api/patients/{patient_id}/profile`
+- **Auth:** Có
+- **Path Param:** `patient_id` là ID trong `GET /api/auth/me`.
+- **Response `200 OK`:**
+  ```json
+  {
+    "patient_id": 5,
+    "doctor_id": 3,
+    "doctor_full_name": "Nguyễn Thị B",
+    "diagnosis": "Phục hồi chức năng vai",
+    "injury_history": "Tiền sử chấn thương vai",
+    "treatment_goals": "Tăng biên độ vận động",
+    "safety_notes": "Tập trong giới hạn bác sĩ hướng dẫn"
+  }
+  ```
+
+### 4.2. Lấy các phác đồ của tôi
+- **Endpoint:** `GET /api/patients/{patient_id}/prescriptions`
+- **Auth:** Có
+- **Input:** Path `patient_id`; không có body.
+- **Response `200 OK`:** Mảng `PrescriptionResponse[]`, gồm phác đồ hiện tại và cũ. Mỗi phần tử có dạng:
+  ```json
+  {
+    "id": 17,
+    "patient_id": 5,
+    "doctor_id": 3,
+    "exercise_id": 2,
+    "exercise_code": "CTK",
+    "exercise_name": "CTK - Che mặt",
+    "guide_url": null,
+    "target_reps": 10,
+    "sets": 2,
+    "rest_seconds": 60,
+    "weekdays": [0, 2, 4],
+    "start_date": "2026-12-02",
+    "end_date": "2026-12-30",
+    "pass_score": 50,
+    "notes": "Tập trong giới hạn an toàn",
+    "is_active": true,
+    "created_at": "2026-12-02T08:00:00Z"
+  }
+  ```
+
+### 4.3. Lấy kế hoạch tập trong ngày
+- **Endpoint:** `GET /api/prescriptions/me/today?day=2026-12-02`
+- **Auth:** Có; chỉ tài khoản bệnh nhân.
+- **Query:** `day` (`YYYY-MM-DD`) tùy chọn; bỏ qua để lấy ngày hiện tại theo múi giờ Việt Nam.
+- **Response `200 OK`:** Mảng `PlanItem[]`. `target_total_reps = target_reps × sets`; chỉ rep hợp lệ được cộng vào `valid_reps`.
+  ```json
+  [
+    {
+      "prescription": {
+        "id": 17,
+        "patient_id": 5,
+        "doctor_id": 3,
+        "exercise_id": 2,
+        "exercise_code": "CTK",
+        "exercise_name": "CTK - Che mặt",
+        "guide_url": null,
+        "target_reps": 10,
+        "sets": 2,
+        "rest_seconds": 60,
+        "weekdays": [0, 2, 4],
+        "start_date": "2026-12-02",
+        "end_date": "2026-12-30",
+        "pass_score": 50,
+        "notes": null,
+        "is_active": true,
+        "created_at": "2026-12-02T08:00:00Z"
+      },
+      "status": "not_started",
+      "valid_reps": 0,
+      "target_total_reps": 20
+    }
+  ]
+  ```
+  `status` là `not_started`, `in_progress` hoặc `completed`.
+
+### 4.4. Xem báo cáo tiến độ của tôi
+- **Endpoint:** `GET /api/patients/{patient_id}/report?from=2026-12-01&to=2026-12-30`
+- **Auth:** Có; bệnh nhân chỉ xem báo cáo của chính mình.
+- **Query:** Bắt buộc có `from` và `to` theo định dạng `YYYY-MM-DD`; tối đa 93 ngày lịch.
+- **Response `200 OK`:** Object gồm `total_sessions`, `valid_reps`, `correct_reps`, `correct_rate_percent`, `average_score`, `scheduled_exercises`, `completed_exercises`, `adherence_percent`, các map `error_types` / `body_parts` / `severities` và mảng `daily`. Response mẫu đầy đủ xem [CARE_API.md](CARE_API.md#doctor-progress-and-feedback).
+
+---
+
+## 5. Tập luyện & Chấm điểm AI (`Workout Sessions`)
 
 Backend hỗ trợ **2 chế độ tập**:
 - **Luồng A — Camera Realtime (`mode = "realtime"`):** Mobile chạy MediaPipe trên thiết bị, cắt từng lần tập (1 rep) và gửi tọa độ 3D lên để chấm tức thì.
@@ -140,18 +241,22 @@ Quy trình gọi API:
 - **Body (`application/json`):**
   | Trường | Kiểu | Bắt buộc | Mô tả |
   | :--- | :--- | :---: | :--- |
-  | `expected_exercise_code` | `string \| null` | Không | Mã bài tập người dùng chọn trước (`"ELK"` hoặc `"RTK"`). Truyền `null` nếu muốn AI tự nhận diện. |
+  | `expected_exercise_code` | `string \| null` | Không | Mã bài tập chọn trước. Mapping hiện hỗ trợ `CTK`, `ELK`, `RTK`; có thể bỏ qua để AI tự nhận diện. |
+  | `prescription_id` | `int \| null` | Không | ID phác đồ trong kế hoạch ngày. Backend tự lấy bài tập và ngưỡng điểm từ phác đồ; phác đồ phải thuộc bệnh nhân và được xếp lịch hôm nay. |
   ```json
   {
     "expected_exercise_code": "RTK"
   }
   ```
+  Nếu muốn tính buổi tập vào kế hoạch ngày, gửi `{"prescription_id": 17}`; khi đó backend tự suy ra mã bài và ngưỡng điểm từ phác đồ.
 - **Response `201 Created`:**
   ```json
   {
     "id": 10,
     "user_id": 2,
     "exercise_id": 2,
+    "prescription_id": null,
+    "pass_score": null,
     "expected_exercise_code": "RTK",
     "detected_exercise_code": null,
     "mode": "realtime",
@@ -170,6 +275,7 @@ Quy trình gọi API:
     "completed_at": null
   }
   ```
+  Khi gửi `prescription_id`, các trường response tương ứng sẽ có giá trị, ví dụ `"prescription_id": 17`, `"pass_score": 50`, `"expected_exercise_code": "CTK"`.
 
 #### A2. Gửi 1 lần tập (1 Rep) để chấm điểm tức thì
 - **Endpoint:** `POST /api/sessions/{session_id}/attempts`
@@ -180,7 +286,7 @@ Quy trình gọi API:
   | :--- | :--- | :---: | :--- | :--- |
   | `timestamps` | `float[]` | Có | `len >= 2`, tăng dần chặt | Mốc thời gian (đơn vị **giây**) của từng frame |
   | `landmarks` | `float[][][]` | Có | Shape `[T, 33, 4]` hoặc `[T, 33, 3]` | Mảng `poseWorldLandmarks` từ MediaPipe Pose (33 khớp/frame, mỗi khớp `[x, y, z, visibility]`) |
-  | `expected_exercise_code` | `string \| null` | Không | `ELK`, `RTK`... | Ghi đè bài tập kỳ vọng cho riêng rep này (nếu không gửi sẽ lấy theo session) |
+  | `expected_exercise_code` | `string \| null` | Không | `CTK`, `ELK`, `RTK` | Ghi đè bài tập kỳ vọng cho riêng rep này; nếu session gắn phác đồ thì mã phải khớp bài trong phác đồ. |
   ```json
   {
     "timestamps": [0.0, 0.033, 0.066, "..."],
@@ -222,6 +328,8 @@ Quy trình gọi API:
     },
     "session": {
       "id": 10,
+      "prescription_id": null,
+      "pass_score": null,
       "status": "in_progress",
       "score": 92.4,
       "is_correct": true,
@@ -278,14 +386,17 @@ Quy trình gọi API:
   | Field | Kiểu | Bắt buộc | Ràng buộc | Mô tả |
   | :--- | :--- | :---: | :--- | :--- |
   | `file` | `File` | Có | `.mp4`, `.webm`, `.avi`, `.mov`, `.mkv`, `<= 100 MB` | File video 1 lần tập (thời lượng hợp lệ 3–60 giây) |
-  | `expected_exercise_code` | `string` | Không | `ELK`, `RTK`... | Bỏ trống nếu muốn AI tự nhận diện bài tập |
+  | `expected_exercise_code` | `string` | Không | `CTK`, `ELK`, `RTK` trong mapping hiện tại | Bỏ trống nếu muốn AI tự nhận diện bài tập |
+  | `prescription_id` | `int` | Không | Phác đồ phải thuộc bệnh nhân và được xếp lịch hôm nay | Gắn video với phác đồ; bài tập và ngưỡng điểm được lấy từ phác đồ. |
 - **Response `202 Accepted`:**
   ```json
   {
     "id": 1,
     "user_id": 1,
-    "exercise_id": null,
-    "expected_exercise_code": null,
+    "exercise_id": 2,
+    "prescription_id": 17,
+    "pass_score": 50,
+    "expected_exercise_code": "CTK",
     "detected_exercise_code": null,
     "mode": "offline_video",
     "status": "processing",
@@ -303,7 +414,7 @@ Quy trình gọi API:
     "completed_at": null
   }
   ```
-- **Lỗi thường gặp:** `400` (sai định dạng file, file rỗng, quá `100 MB`, hoặc mã `expected_exercise_code` không tồn tại), `503` (chưa có file model AI).
+- **Lỗi thường gặp:** `400` (sai định dạng file, file rỗng, quá `100 MB`, mã bài không tồn tại/không được model hỗ trợ, hoặc phác đồ không hợp lệ), `503` (chưa có checkpoint AI). Môi trường test hiện tại trả `503` cho cả chấm realtime và upload video do thiếu checkpoint.
 
 ---
 
@@ -317,14 +428,14 @@ Quy trình gọi API:
   | :--- | :--- | :--- | :--- |
   | `skip` | `int` | `0` | Phân trang (`>= 0`) |
   | `limit` | `int` | `50` | Số lượng tối đa (`1..200`) |
-  | `exercise_code` | `string` | `null` | Lọc theo mã bài (`ELK`, `RTK`) |
+  | `exercise_code` | `string` | `null` | Lọc theo mã bài |
   | `mode` | `string` | `null` | `realtime` hoặc `offline_video` |
   | `status` | `string` | `null` | `in_progress`, `processing`, `completed`, `failed` |
 - **Response `200 OK`:** Mảng `WorkoutSessionResponse[]` sắp xếp mới nhất lên đầu.
 
 #### C2. Xem chi tiết 1 buổi tập (bao gồm danh sách từng Rep & Polling kết quả Video)
 - **Endpoint:** `GET /api/sessions/{session_id}`
-- **Auth:** Có (chỉ chủ sở hữu session hoặc `admin` mới xem được)
+- **Auth:** Có (chủ sở hữu, admin hoặc bác sĩ được gán bệnh nhân mới xem được)
 - **Path Param:** `session_id` (`int`)
 - **Response `200 OK`:**
   ```json
@@ -332,6 +443,8 @@ Quy trình gọi API:
     "id": 1,
     "user_id": 1,
     "exercise_id": 2,
+    "prescription_id": null,
+    "pass_score": null,
     "expected_exercise_code": null,
     "detected_exercise_code": "RTK",
     "mode": "offline_video",
@@ -393,7 +506,7 @@ Quy trình gọi API:
 
 #### C3. Lấy link xem lại Video đã upload (Presigned URL)
 - **Endpoint:** `GET /api/sessions/{session_id}/video-url`
-- **Auth:** Có (chủ sở hữu session hoặc `admin`)
+- **Auth:** Có (chủ sở hữu, admin hoặc bác sĩ được gán bệnh nhân)
 - **Path Param:** `session_id` (`int`)
 - **Response `200 OK`:**
   ```json
@@ -408,25 +521,25 @@ Quy trình gọi API:
 
 ---
 
-## 5. API dành riêng cho Admin / Bác sĩ (`role == "admin"`)
+## 6. API dành cho Admin / Bác sĩ
 
-*(Mobile cho bệnh nhân không gọi các API này; chỉ dùng nếu làm app/trang quản trị cho bác sĩ.)*
+Admin được quản lý toàn bộ dữ liệu; bác sĩ chỉ được xem bệnh nhân được gán. Chi tiết luồng bác sĩ và phác đồ xem [CARE_API.md](CARE_API.md).
 
 | Method & Path | Mô tả | Tham số / Body chính |
 | :--- | :--- | :--- |
-| `POST /api/users` | Tạo tài khoản bệnh nhân / admin | Body: `username`, `full_name`, `password` (6..72), `role` (`patient` \| `admin`) |
-| `GET /api/users` | Danh sách tài khoản | Query: `skip`, `limit`, `role` |
+| `POST /api/users` | Admin tạo tài khoản bất kỳ; bác sĩ tạo tài khoản bệnh nhân được gán cho mình | Body: `username`, `full_name`, `password` (6..72), `role` (`patient` \| `doctor` \| `admin`) |
+| `GET /api/users` | Admin xem danh sách tài khoản | Query: `skip`, `limit`, `role` |
 | `PATCH /api/users/{user_id}/status` | Khóa / mở khóa tài khoản | Body: `{"is_active": false}` |
-| `POST /api/exercises` | Thêm bài tập mới | Body: `code` (UPPERCASE), `name`, `description`, `guide_url` |
-| `PATCH /api/exercises/{exercise_id}` | Sửa thông tin bài tập | Body: các field cần sửa |
-| `GET /api/sessions` | Xem buổi tập của mọi bệnh nhân | Query: `skip`, `limit`, `user_id`, `exercise_code`, `mode`, `status` |
-| `PATCH /api/sessions/{session_id}/notes` | Bác sĩ ghi nhận xét vào buổi tập | Body: `{"notes": "..."}` |
+| `POST /api/exercises` | Admin thêm bài tập mới | Body: `code`, `name`, `description`, `guide_url`, `common_errors` |
+| `PATCH /api/exercises/{exercise_id}` | Admin sửa thông tin bài tập | Body: các field cần sửa, gồm `common_errors` |
+| `GET /api/sessions` | Admin xem buổi tập của mọi bệnh nhân | Query: `skip`, `limit`, `user_id`, `exercise_code`, `mode`, `status` |
+| `PATCH /api/sessions/{session_id}/notes` | Admin hoặc bác sĩ phụ trách ghi nhận xét vào buổi tập | Body: `{"notes": "..."}` |
 
 ---
 
-## 6. Những lưu ý RẤT QUAN TRỌNG khi Mobile tích hợp (đặc biệt là Camera)
+## 7. Những lưu ý RẤT QUAN TRỌNG khi Mobile tích hợp (đặc biệt là Camera)
 
-### 6.1. Lưu ý bắt buộc cho Camera Realtime (`POST /api/sessions/{id}/attempts`)
+### 7.1. Lưu ý bắt buộc cho Camera Realtime (`POST /api/sessions/{id}/attempts`)
 1. **Dùng đúng `poseWorldLandmarks` (33 điểm 3D thực theo mét), KHÔNG dùng `poseLandmarks` (tọa độ 2D 0..1) và KHÔNG dùng COCO 17 điểm.**
    - Mỗi frame phải có đúng **33 điểm**, mỗi điểm là `[x, y, z, visibility]`.
    - `timestamps` là mảng số thực đơn vị **giây**, bắt buộc tăng dần chặt (`t[i+1] > t[i]`).
@@ -443,18 +556,18 @@ Quy trình gọi API:
    - Giai đoạn đầu làm Mobile MVP, có thể làm nút **"Bắt đầu rep / Xong rep"** thủ công trước, sau đó mới port thuật toán tự động cắt rep (`AutoAttemptDetector`).
    - *(Mở rộng tương lai: Nếu Mobile không muốn tự chạy `AutoAttemptDetector` hoặc không muốn chạy MediaPipe trên máy cấu hình yếu, Backend có thể bổ sung thêm WebSocket stream frame/landmarks sau này).*
 
-### 6.2. Lưu ý cho Upload Video Offline (`POST /api/sessions/video`)
+### 7.2. Lưu ý cho Upload Video Offline (`POST /api/sessions/video`)
 1. **Hiển thị khung hướng dẫn quay trên Mobile:** Nhắc người tập đặt điện thoại sao cho lấy được **từ đầu tới mũi chân** (không bị cắt chân/đầu gối ở cạnh dưới màn hình) và quay trong khoảng **3 – 60 giây**.
 2. **Kiểm tra trước ở Mobile trước khi upload:** Nên chặn sớm nếu video `< 3s`, `> 60s`, hoặc dung lượng `> 100 MB` để đỡ tốn 4G/Wi-Fi upload lên rồi mới bị báo lỗi.
 3. **Polling kết quả:** Sau khi nhận `202 Accepted`, Mobile polling `GET /api/sessions/{id}` mỗi **1.5 – 2 giây** (đặt timeout tối đa khoảng 60–90 giây) cho tới khi `status` là `"completed"` hoặc `"failed"`. Nếu `"failed"`, hiển thị `error_message` cho người dùng.
 
-### 6.3. Lưu ý hiển thị trạng thái kết quả (`verdict`) trên UI
+### 7.3. Lưu ý hiển thị trạng thái kết quả (`verdict`) trên UI
 Model có **3 trạng thái** ở `verdict` (không phải chỉ 2 trạng thái Đúng/Sai):
 - `"ĐÚNG"` (`passed = true`): Hiển thị màu xanh + `score` (`0..100`) + `grade` (`Tốt`, `Khá`, `Đạt`...). Nếu `warnings` không rỗng, hiện thêm dòng nhắc nhở nhẹ bên dưới.
 - `"SAI"` (`passed = false`): Hiển thị màu đỏ + `score` + `error_detail.message` (tiếng Việt chi tiết: sai lỗi gì, bộ phận nào, mức độ nhẹ/nặng).
 - `"CHƯA CHẤM"` (`passed = null`, `score = null`): Xảy ra khi người dùng chọn `expected_exercise_code` là bài A (`ELK`) nhưng lại tập sang bài B (`RTK`). UI nên hiện cảnh báo từ `warnings[0]` thay vì hiện 0 điểm.
 
-### 6.4. Tính năng Backend hiện chưa mở (để Mobile team biết trước)
+### 7.4. Tính năng Backend hiện chưa mở (để Mobile team biết trước)
 - **Chưa có API đăng ký tự do / đổi mật khẩu:** Tài khoản bệnh nhân hiện do Admin/Bác sĩ cấp qua `POST /api/users`.
 - **Lưu ý nếu xem video qua MinIO LAN/Emulator:** Khi gọi `GET /api/sessions/{id}/video-url`, Backend cần cấu hình `S3_PUBLIC_ENDPOINT_URL` đúng IP LAN/Emulator để link Presigned URL mở được từ điện thoại.
 
