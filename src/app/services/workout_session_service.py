@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -265,7 +265,7 @@ def complete_realtime_session(
 
     _recompute_session_aggregates(db, session)
     session.status = SessionStatus.COMPLETED
-    session.completed_at = datetime.now(timezone.utc)
+    session.completed_at = datetime.now(UTC)
     return workout_session_repository.save_session(db, session)
 
 
@@ -333,13 +333,13 @@ def process_video_session_background(
                     session.error_message = attempt.skipped_reason
                 else:
                     session.status = SessionStatus.COMPLETED
-                session.completed_at = datetime.now(timezone.utc)
+                session.completed_at = datetime.now(UTC)
                 workout_session_repository.save_session(db, session)
             except Exception as exc:
                 logger.exception("Failed processing video for session %s", session_id)
                 session.status = SessionStatus.FAILED
                 session.error_message = str(exc)
-                session.completed_at = datetime.now(timezone.utc)
+                session.completed_at = datetime.now(UTC)
                 workout_session_repository.save_session(db, session)
     finally:
         if cleanup_video_file:

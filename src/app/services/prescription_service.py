@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
@@ -163,10 +163,10 @@ def is_scheduled(prescription: Prescription, day: date) -> bool:
 
 
 def day_bounds(day: date) -> tuple[datetime, datetime]:
-    start = datetime.combine(day, time.min, tzinfo=LOCAL_TZ).astimezone(timezone.utc)
+    start = datetime.combine(day, time.min, tzinfo=LOCAL_TZ).astimezone(UTC)
     end = datetime.combine(
         day + timedelta(days=1), time.min, tzinfo=LOCAL_TZ
-    ).astimezone(timezone.utc)
+    ).astimezone(UTC)
     return start, end
 
 

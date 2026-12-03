@@ -44,7 +44,7 @@ services:
       - physio_minio_data:/data
 
   api:
-    image: ghcr.io/quantpn/backend_api:${IMAGE_TAG:-latest}
+    image: ghcr.io/datn-huce-2026/backend_api:${IMAGE_TAG:-latest}
     build:
       context: ..
       dockerfile: docker/Dockerfile
