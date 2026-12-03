@@ -7,6 +7,7 @@ PyJWT>=2.10.0,<3.0.0
 bcrypt>=4.2.0,<5.0.0
 python-multipart>=0.0.18,<1.0.0
 boto3>=1.35.0,<2.0.0
+alembic>=1.13,<2.0
 
 
 # Keep inference code aligned with the production model release.

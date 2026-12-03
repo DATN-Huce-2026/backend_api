@@ -33,6 +33,7 @@ Lệnh compose nào cũng cần `--env-file .env` để Compose đọc file `.en
   ```bash
   docker compose --env-file .env -f docker/docker-compose.yml up -d db adminer minio
   ```
+  Sau đó cập nhật DB bằng Alembic (mục 6) rồi mới chạy `uvicorn`.
 * **Chạy cả backend trong Docker (build image từ code hiện tại):**
   ```bash
   docker compose --env-file .env -f docker/docker-compose.yml up -d --build
@@ -74,7 +75,22 @@ Sau khi chạy `docker compose up -d`, mở `http://localhost:8080` và đăng n
   ```
 * **Khi FastAPI chạy trong `docker-compose.yml`:** compose tự ghép `DATABASE_URL` từ `POSTGRES_*` với host `db:5432`.
 
-## 6. Xem video trên Object Storage (MinIO Console)
+## 6. Migration database (Alembic)
+
+Cấu trúc bảng do Alembic quản lý (`alembic.ini`, `migrations/`). App không tự tạo bảng khi khởi động.
+
+* **Khi sửa model:** sinh migration rồi đọc lại file vừa tạo trong `migrations/versions/` trước khi commit:
+  ```bash
+  .venv/bin/alembic revision --autogenerate -m "mo ta thay doi"
+  ```
+* **Cập nhật DB trên máy (dev bằng `uvicorn`):** chạy sau khi bật `db` và trước khi chạy app:
+  ```bash
+  .venv/bin/alembic upgrade head
+  PYTHONPATH=src .venv/bin/python -m app.db.seed
+  ```
+* **Trong Docker:** container `api` tự chạy `alembic upgrade head` và seed (admin + bài tập mặc định) trước khi bật `uvicorn`.
+
+## 7. Xem video trên Object Storage (MinIO Console)
 
 Sau khi chạy `docker compose up -d`, mở `http://localhost:9001` và đăng nhập với thông tin:
 

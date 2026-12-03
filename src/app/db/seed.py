@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 import app.models  # noqa: F401 - ensure all models register with Base.metadata
 from app.core.config import settings
 from app.core.security import hash_password
-from app.db.database import Base, SessionLocal, engine
+from app.db.database import SessionLocal
 from app.models.exercise import Exercise
 from app.models.user import User, UserRole
 
@@ -131,8 +131,7 @@ def seed_default_exercises(db: Session) -> list[str]:
     return created_codes
 
 
-def init_db() -> None:
-    Base.metadata.create_all(bind=engine)
+def seed_all() -> None:
     with SessionLocal() as db:
         created = seed_default_admin(db)
         if created:
@@ -146,4 +145,4 @@ def init_db() -> None:
 
 
 if __name__ == "__main__":
-    init_db()
+    seed_all()

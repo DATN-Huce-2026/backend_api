@@ -26,7 +26,9 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
 
 COPY artifacts/production/best_model.pt ./artifacts/production/best_model.pt
 COPY src/ ./src/
+COPY alembic.ini ./alembic.ini
+COPY migrations/ ./migrations/
 
 EXPOSE 8001
 
-CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port \"$APP_PORT\""]
+CMD ["sh", "-c", "alembic upgrade head && python -m app.db.seed && exec uvicorn app.main:app --host 0.0.0.0 --port \"$APP_PORT\""]
