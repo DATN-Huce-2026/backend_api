@@ -83,7 +83,8 @@ def init_ai_runtime() -> AIRuntime:
         runtime.ensure_loaded()
     else:
         logger.warning(
-            "AI model checkpoint not found at '%s'. AI assessment endpoints will return 503 until the file is provided.",
+            "AI model checkpoint not found at '%s'. "
+            "AI assessment endpoints will return 503 until the file is provided.",
             runtime.model_path,
         )
     return runtime
