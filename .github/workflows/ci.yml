@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/datn-huce-2026/backend_api
+  COMPOSE: docker compose --env-file .env -f docker/docker-compose.yml
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/ruff-action@v3
+        with:
+          version: "0.17.5"
+
+  build:
+    needs: lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download model
+        run: |
+          MODEL_VERSION=$(grep -oP 'physiotherapy_multi_task_learning\.git@\K\S+' requirements.txt)
+          mkdir -p artifacts/production
+          curl -fL -o artifacts/production/best_model.pt \
+            "https://github.com/DATN-Huce-2026/physiotherapy_multi_task_learning/releases/download/${MODEL_VERSION}/best_model.pt"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          load: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Start stack
+        run: |
+          cp .env.example .env
+          $COMPOSE up -d --no-build db minio api
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8001/openapi.json > /dev/null; then exit 0; fi
+            sleep 3
+          done
+          exit 1
+
+      - name: Check migrations match models
+        run: $COMPOSE exec -T api alembic check
+
+      - name: Show api logs
+        if: failure()
+        run: $COMPOSE logs api
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.repository == 'DATN-Huce-2026/backend_api'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        if: github.event_name == 'push' && github.repository == 'DATN-Huce-2026/backend_api'
+        run: |
+          docker tag $IMAGE:$IMAGE_TAG $IMAGE:latest
+          docker push $IMAGE:$IMAGE_TAG
+          docker push $IMAGE:latest
+          
