@@ -189,7 +189,7 @@ class S3StorageService(StorageService):
                 ExtraArgs=extra_args,
             )
         except (BotoCoreError, ClientError) as exc:
-            raise ServiceUnavailableError(f"Failed to upload video to S3/MinIO: {exc}") from exc
+            raise ServiceUnavailableError(f"Failed to upload media to S3/MinIO: {exc}") from exc
         return object_key, temp_path, True
 
     def delete_object(self, object_key: str) -> None:
@@ -205,6 +205,14 @@ class S3StorageService(StorageService):
         session_id: int,  # noqa: ARG002
         expires_in: int | None = None,
     ) -> tuple[str, int | None]:
+        return self.get_object_url(object_key, expires_in=expires_in)
+
+    def get_object_url(
+        self,
+        object_key: str,
+        *,
+        expires_in: int | None = None,
+    ) -> tuple[str, int | None]:
         self.ensure_ready()
         ttl = expires_in or self.default_expire_seconds
         try:
@@ -215,7 +223,7 @@ class S3StorageService(StorageService):
             )
         except (BotoCoreError, ClientError) as exc:
             raise ServiceUnavailableError(
-                f"Failed to generate presigned URL for video: {exc}"
+                f"Failed to generate presigned URL for media: {exc}"
             ) from exc
         return url, ttl
 
@@ -240,7 +248,7 @@ def init_storage_service() -> StorageService:
                 settings.S3_BUCKET_NAME,
             )
         except ServiceUnavailableError as exc:
-            logger.warning("%s Video upload/view will return 503 until MinIO/S3 is up.", exc.message)
+            logger.warning("%s File upload/view will return 503 until MinIO/S3 is up.", exc.message)
         return service
 
     if backend == "local":

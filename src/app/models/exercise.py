@@ -23,6 +23,8 @@ class Exercise(Base):
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     guide_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    guide_image_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    guide_video_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     common_errors: Mapped[dict[str, str]] = mapped_column(
         JSONB, default=dict, nullable=False
     )
@@ -33,3 +35,15 @@ class Exercise(Base):
     )
 
     sessions: Mapped[list[WorkoutSession]] = relationship(back_populates="exercise")
+
+    @property
+    def guide_image_url(self) -> str | None:
+        if self.guide_image_key is None:
+            return None
+        return f"/api/exercises/{self.id}/media/image"
+
+    @property
+    def guide_video_url(self) -> str | None:
+        if self.guide_video_key is None:
+            return None
+        return f"/api/exercises/{self.id}/media/video"

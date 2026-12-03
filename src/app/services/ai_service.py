@@ -57,7 +57,7 @@ class AIRuntime:
             if not self.model_path.is_file():
                 raise ServiceUnavailableError(
                     f"AI model checkpoint not found at '{self.model_path}'. "
-                    "Please place Model v11 best_model.pt at the configured AI_MODEL_PATH."
+                    "Please set AI_MODEL_PATH to an existing checkpoint file."
                 )
             try:
                 from rehab_mtl.inference.assessment import load_descriptions

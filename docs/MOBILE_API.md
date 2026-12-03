@@ -98,6 +98,8 @@ Danh mục được tạo sẵn với 8 mã: **`CTK`, `ELK`, `RTK`, `SFL`, `SFR`
       "name": "ELK - Kéo giãn bên (Étirement latéral)",
       "description": "Nghiêng thân mình sang bên kết hợp nâng tay kéo giãn.",
       "guide_url": null,
+      "guide_image_url": null,
+      "guide_video_url": null,
       "common_errors": {
         "Error1": "Tay đối diện không giữ dọc theo thân",
         "Error2": "Thân chưa nghiêng đủ",
@@ -111,6 +113,8 @@ Danh mục được tạo sẵn với 8 mã: **`CTK`, `ELK`, `RTK`, `SFL`, `SFR`
       "name": "RTK - Xoay thân (Rotation du tronc)",
       "description": "Giơ tay và xoay vặn thân trên sang hai bên.",
       "guide_url": null,
+      "guide_image_url": null,
+      "guide_video_url": null,
       "common_errors": {
         "Error1": "Hai tay nâng chưa đủ cao",
         "Error2": "Mức xoay thân chưa đủ",
@@ -126,6 +130,8 @@ Danh mục được tạo sẵn với 8 mã: **`CTK`, `ELK`, `RTK`, `SFL`, `SFR`
 - **Auth:** Có
 - **Path Param:** `exercise_id` (`int`)
 - **Response `200 OK`:** Object bài tập như mục 3.1. (`404` nếu không tìm thấy).
+
+`guide_image_url` and `guide_video_url` are relative URLs from the API base URL. Guide media is readable without authentication; only admins can upload it.
 
 ---
 
@@ -532,8 +538,12 @@ Admin được quản lý toàn bộ dữ liệu; bác sĩ chỉ được xem b�
 | `PATCH /api/users/{user_id}/status` | Khóa / mở khóa tài khoản | Body: `{"is_active": false}` |
 | `POST /api/exercises` | Admin thêm bài tập mới | Body: `code`, `name`, `description`, `guide_url`, `common_errors` |
 | `PATCH /api/exercises/{exercise_id}` | Admin sửa thông tin bài tập | Body: các field cần sửa, gồm `common_errors` |
+| `POST /api/exercises/{exercise_id}/media` | Admin upload ảnh và/hoặc video hướng dẫn | `multipart/form-data`: `image` (jpg/jpeg/png/webp, tối đa 10 MB), `video` (mp4/webm/mov/avi/mkv, tối đa `MAX_VIDEO_SIZE_MB`); có thể gửi một hoặc cả hai |
+| `GET /api/exercises/{exercise_id}/media/{kind}` | Xem ảnh/video hướng dẫn | `kind`: `image` hoặc `video`; API chuyển tiếp sang MinIO hoặc trả file local |
 | `GET /api/sessions` | Admin xem buổi tập của mọi bệnh nhân | Query: `skip`, `limit`, `user_id`, `exercise_code`, `mode`, `status` |
 | `PATCH /api/sessions/{session_id}/notes` | Admin hoặc bác sĩ phụ trách ghi nhận xét vào buổi tập | Body: `{"notes": "..."}` |
+
+The admin UI creates the exercise with `POST /api/exercises`, then uploads its selected files with `POST /api/exercises/{exercise_id}/media`. Uploading only one media kind leaves the other existing guide file unchanged.
 
 ---
 

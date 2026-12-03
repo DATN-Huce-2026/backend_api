@@ -31,3 +31,5 @@ class ExerciseResponse(BaseModel):
     guide_url: str | None
     common_errors: dict[str, str]
     created_at: datetime
+    guide_image_url: str | None = None
+    guide_video_url: str | None = None

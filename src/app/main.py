@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -7,15 +7,13 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.db.init_db import init_db
 from app.routers import auth, care, exercises, sessions, users
 from app.services.ai_service import init_ai_runtime
 from app.services.storage_service import init_storage_service
 
 
 @asynccontextmanager
-async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
-    init_db()
+async def lifespan(fastapi_app: FastAPI) -> AsyncGenerator[None, None]:
     fastapi_app.state.ai_runtime = init_ai_runtime()
     fastapi_app.state.storage_service = init_storage_service()
     yield
