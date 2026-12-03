@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   IMAGE: ghcr.io/datn-huce-2026/backend_api
@@ -18,8 +18,8 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/ruff-action@v3
+      - uses: actions/checkout@v7
+      - uses: astral-sh/ruff-action@v4.1.0
         with:
           version: "0.17.5"
 
@@ -32,7 +32,7 @@ jobs:
     env:
       IMAGE_TAG: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download model
         run: |
@@ -41,10 +41,10 @@ jobs:
           curl -fL -o artifacts/production/best_model.pt \
             "https://github.com/DATN-Huce-2026/physiotherapy_multi_task_learning/releases/download/${MODEL_VERSION}/best_model.pt"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
       - name: Build image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: docker/Dockerfile
@@ -75,7 +75,7 @@ jobs:
 
       - name: Log in to GHCR
         if: github.event_name == 'push' && github.repository == 'DATN-Huce-2026/backend_api'
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -88,3 +88,26 @@ jobs:
           docker push $IMAGE:$IMAGE_TAG
           docker push $IMAGE:latest
           
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'DATN-Huce-2026/backend_api'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag image and create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LAST=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[].name' | grep -E '^v[0-9]+$' | sed 's/^v//' | sort -n | tail -1 || true)
+          VERSION="v$(( ${LAST:-0} + 1 ))"
+          docker buildx imagetools create -t "$IMAGE:$VERSION" "$IMAGE:$GITHUB_SHA"
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes
