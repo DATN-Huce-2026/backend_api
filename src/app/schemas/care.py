@@ -83,6 +83,8 @@ class PrescriptionResponse(BaseModel):
     notes: str | None
     is_active: bool
     created_at: datetime
+    guide_image_url: str | None = None
+    guide_video_url: str | None = None
 
 
 class PlanItem(BaseModel):

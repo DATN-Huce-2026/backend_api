@@ -38,6 +38,8 @@ def prescription_response(
         exercise_code=exercise.code,
         exercise_name=exercise.name,
         guide_url=exercise.guide_url,
+        guide_image_url=exercise.guide_image_url,
+        guide_video_url=exercise.guide_video_url,
         target_reps=prescription.target_reps,
         sets=prescription.sets,
         rest_seconds=prescription.rest_seconds,

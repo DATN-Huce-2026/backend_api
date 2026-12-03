@@ -67,3 +67,12 @@ def update_exercise(
         raise BadRequestError("common_errors cannot be null.")
 
     return exercise_repository.update(db, exercise, updates)
+
+
+def update_guide_media(
+    db: Session,
+    exercise_id: int,
+    updates: dict[str, str],
+) -> Exercise:
+    exercise = get_exercise(db, exercise_id)
+    return exercise_repository.update(db, exercise, updates)
