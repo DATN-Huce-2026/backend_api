@@ -43,6 +43,29 @@ services:
     volumes:
       - physio_minio_data:/data
 
+  api:
+    image: ghcr.io/quantpn/backend_api:${IMAGE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: physio_api
+    restart: unless-stopped
+    env_file: ../.env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+      S3_ENDPOINT_URL: http://minio:9000
+      AI_MODEL_PATH: /app/artifacts/production/best_model.pt
+    ports:
+      - "${APP_PORT:?APP_PORT is required in .env}:${APP_PORT:?}"
+    volumes:
+      - physio_uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      minio:
+        condition: service_started
+
 volumes:
   physio_pg_data:
   physio_minio_data:
+  physio_uploads:
