@@ -95,7 +95,11 @@ def _build_attempt_from_result(
         duration_seconds=float(result.get("duration_seconds", 0.0)),
         visible_ratio=float(result.get("visible_ratio", 0.0)),
         skipped_reason=result.get("skipped"),
-        detected_exercise_code=assessment.get("exercise") if assessment else None,
+        detected_exercise_code=(
+            assessment.get("predicted_exercise") or assessment.get("exercise")
+        )
+        if assessment
+        else None,
         exercise_name=assessment.get("exercise_name") if assessment else None,
         exercise_confidence=assessment.get("exercise_confidence")
         if assessment
@@ -118,26 +122,25 @@ def _build_attempt_from_result(
 def _recompute_session_aggregates(db: Session, session: WorkoutSession) -> None:
     workout_session_repository.refresh(db, session)
     attempts = session.attempts
-    assessed = [
-        attempt
-        for attempt in attempts
-        if attempt.skipped_reason is None and attempt.passed is not None
-    ]
+    assessed = [attempt for attempt in attempts if attempt.is_valid_rep]
 
     session.total_reps = len(attempts)
     session.valid_reps = len(assessed)
     session.correct_reps = sum(1 for attempt in assessed if attempt.passed)
+    session.wrong_exercise_reps = sum(
+        1 for attempt in attempts if attempt.is_wrong_exercise
+    )
+    session.large_error_reps = sum(1 for attempt in attempts if attempt.is_large_error)
     session.duration_seconds = round(
         sum(attempt.duration_seconds for attempt in attempts), 2
     )
 
     scores = [attempt.score for attempt in assessed if attempt.score is not None]
     session.score = round(sum(scores) / len(scores), 1) if scores else None
-    session.is_correct = (
-        (session.correct_reps * 2 >= session.valid_reps)
-        if session.valid_reps > 0
-        else None
-    )
+    if session.valid_reps > 0:
+        session.is_correct = session.correct_reps * 2 >= session.valid_reps
+    else:
+        session.is_correct = False if session.wrong_exercise_reps else None
 
     detected_codes = [
         attempt.detected_exercise_code
@@ -314,23 +317,27 @@ def process_video_session_background(
                 return
 
             try:
-                result = ai_service.assess_video(
+                results = ai_service.assess_video(
                     runtime,
                     video_path=video_path,
                     expected_exercise=expected_exercise_code,
                     pass_score=session.pass_score,
                 )
-                attempt = _build_attempt_from_result(
-                    session_id=session.id,
-                    attempt_index=1,
-                    result=result,
-                )
-                workout_session_repository.add_attempt(db, attempt)
+                attempts = [
+                    _build_attempt_from_result(
+                        session_id=session.id,
+                        attempt_index=index,
+                        result=result,
+                    )
+                    for index, result in enumerate(results, start=1)
+                ]
+                for attempt in attempts:
+                    workout_session_repository.add_attempt(db, attempt)
                 _recompute_session_aggregates(db, session)
 
-                if attempt.skipped_reason:
+                if all(attempt.skipped_reason for attempt in attempts):
                     session.status = SessionStatus.FAILED
-                    session.error_message = attempt.skipped_reason
+                    session.error_message = attempts[0].skipped_reason
                 else:
                     session.status = SessionStatus.COMPLETED
                 session.completed_at = datetime.now(UTC)

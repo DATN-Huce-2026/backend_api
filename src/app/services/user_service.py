@@ -5,6 +5,7 @@ from app.core.security import hash_password
 from app.models.user import User, UserRole
 from app.repositories import user_repository
 from app.schemas.user import UserCreate
+from app.services import auth_service
 
 
 def create_user(db: Session, payload: UserCreate, *, created_by: User) -> User:
@@ -54,4 +55,7 @@ def update_user_status(
     if target_user.id == current_admin.id and not is_active:
         raise BadRequestError("Cannot lock your own admin account.")
 
-    return user_repository.update_status(db, target_user, is_active)
+    updated = user_repository.update_status(db, target_user, is_active)
+    if not is_active:
+        auth_service.revoke_user_tokens(db, updated.id)
+    return updated

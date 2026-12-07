@@ -99,6 +99,7 @@ class DailyProgress(BaseModel):
     sessions: int
     valid_reps: int
     correct_reps: int
+    wrong_exercise_reps: int
     average_score: float | None
 
 
@@ -109,6 +110,8 @@ class PatientReport(BaseModel):
     total_sessions: int
     valid_reps: int
     correct_reps: int
+    wrong_exercise_reps: int
+    attention_sessions: int
     correct_rate_percent: float | None
     average_score: float | None
     scheduled_exercises: int

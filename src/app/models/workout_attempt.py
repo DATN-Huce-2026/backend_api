@@ -12,6 +12,9 @@ from app.db.database import Base
 if TYPE_CHECKING:
     from app.models.workout_session import WorkoutSession
 
+WRONG_EXERCISE_ERROR = "WrongExercise"
+LARGE_ERROR_SEVERITY = "LargeError"
+
 
 class WorkoutAttempt(Base):
     __tablename__ = "workout_attempts"
@@ -51,4 +54,20 @@ class WorkoutAttempt(Base):
     )
 
     session: Mapped[WorkoutSession] = relationship(back_populates="attempts")
+
+    @property
+    def is_wrong_exercise(self) -> bool:
+        return self.skipped_reason is None and self.error_type == WRONG_EXERCISE_ERROR
+
+    @property
+    def is_valid_rep(self) -> bool:
+        return (
+            self.skipped_reason is None
+            and self.passed is not None
+            and not self.is_wrong_exercise
+        )
+
+    @property
+    def is_large_error(self) -> bool:
+        return self.is_valid_rep and self.severity == LARGE_ERROR_SEVERITY
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +20,7 @@ MIN_CLIP_SECONDS = 3.0
 MAX_CLIP_SECONDS = 60.0
 MIN_VISIBLE_RATIO = 0.7
 MAX_INTERPOLATION_GAP_SECONDS = 0.5
+MAX_VIDEO_SECONDS = 300.0
 
 
 def supported_exercise_codes() -> set[str]:
@@ -108,6 +110,9 @@ def _evaluate_recorder(
     from rehab_mtl.inference.mediapipe_to_kinect import KERAAL_FPS, KIMORE_FPS
     from rehab_mtl.inference.predictor import predict
 
+    normalized_expected = (
+        expected_exercise.strip().upper() if expected_exercise else None
+    )
     total = len(recorder)
     visible_ratio = recorder.visible_frames / total if total else 0.0
     attempt: dict[str, Any] = {
@@ -129,7 +134,7 @@ def _evaluate_recorder(
         return attempt
 
     try:
-        if model.input_dim in (NUM_ANGLES, 12):
+        if model.input_dim in (NUM_ANGLES, 14, 13, 12):
             xyz = recorder.sequence_for_angles(
                 max_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS
             )
@@ -142,26 +147,36 @@ def _evaluate_recorder(
                 or not np.isfinite(features).all()
             ):
                 raise ValueError("Chuỗi góc đầu vào không hợp lệ")
-            probabilities, quality = predict(model, features)
+            probabilities, quality = predict(
+                model, features, expected_exercise=normalized_expected
+            )
         elif model.input_dim == 75:
             keraal_sequence = recorder.sequence(KERAAL_FPS)
             kimore_sequence = recorder.sequence(KIMORE_FPS)
-            probabilities, quality = predict(model, keraal_sequence, kimore_sequence)
+            probabilities, quality = predict(
+                model,
+                keraal_sequence,
+                kimore_sequence,
+                expected_exercise=normalized_expected,
+            )
         else:
             raise ValueError(
-                f"Checkpoint có input_dim={model.input_dim}, cần {NUM_ANGLES}, 12 hoặc 75"
+                f"Checkpoint có input_dim={model.input_dim}, "
+                f"cần {NUM_ANGLES}, 14, 13, 12 hoặc 75"
             )
     except ValueError as exc:
         attempt["skipped"] = str(exc)
         return attempt
 
-    normalized_expected = (
-        expected_exercise.strip().upper() if expected_exercise else None
+    conditioned = bool(
+        getattr(model, "exercise_conditioned", False) and normalized_expected
     )
     result = assess(
         probabilities,
         quality if settings.AI_QUALITY_WEIGHT > 0 else None,
         expected_exercise=normalized_expected,
+        exercise_mode="verify",
+        conditioned=conditioned,
         pass_score=pass_score if pass_score is not None else settings.AI_PASS_SCORE,
         min_error_confidence=settings.AI_MIN_ERROR_CONFIDENCE,
         quality_weight=settings.AI_QUALITY_WEIGHT,
@@ -217,18 +232,28 @@ def assess_skeleton(
     )
 
 
+def _skipped_attempt(recorder: SkeletonRecorder, reason: str) -> dict[str, Any]:
+    total = len(recorder)
+    visible_ratio = recorder.visible_frames / total if total else 0.0
+    return {
+        "duration_seconds": round(recorder.duration, 2),
+        "visible_ratio": round(visible_ratio, 3),
+        "skipped": reason,
+    }
+
+
 def assess_video(
     runtime: AIRuntime,
     *,
     video_path: Path,
     expected_exercise: str | None = None,
     pass_score: float | None = None,
-) -> dict[str, Any]:
-    """Đọc file video (3s-60s), trích xuất khung xương MediaPipe và chấm điểm."""
+) -> list[dict[str, Any]]:
     runtime.ensure_loaded()
     ensure_video_dependencies()
     import cv2
     import mediapipe as mp
+    from rehab_mtl.inference.attempt_detector import AutoAttemptDetector
     from rehab_mtl.inference.recorder import SkeletonRecorder, usable_kinect_frame
 
     cap = cv2.VideoCapture(str(video_path))
@@ -239,12 +264,30 @@ def assess_video(
         cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)
     orient_meta = int(cap.get(getattr(cv2, "CAP_PROP_ORIENTATION_META", -1)) or 0)
     orient_auto = bool(cap.get(getattr(cv2, "CAP_PROP_ORIENTATION_AUTO", -1)))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+    fps = raw_fps if math.isfinite(raw_fps) and raw_fps > 0 else 30.0
 
-    recorder = SkeletonRecorder(
-        min_visibility=settings.AI_MIN_VISIBILITY,
-        pitch_deg=settings.AI_CAMERA_PITCH_DEG,
+    def new_recorder() -> SkeletonRecorder:
+        return SkeletonRecorder(
+            min_visibility=settings.AI_MIN_VISIBILITY,
+            pitch_deg=settings.AI_CAMERA_PITCH_DEG,
+        )
+
+    def evaluate(target: SkeletonRecorder) -> dict[str, Any]:
+        return _evaluate_recorder(
+            runtime,
+            target,
+            expected_exercise=expected_exercise,
+            pass_score=pass_score,
+        )
+
+    recorder = new_recorder()
+    fallback_recorder = new_recorder()
+    detector = AutoAttemptDetector(
+        min_attempt_seconds=MIN_CLIP_SECONDS,
+        max_attempt_seconds=MAX_CLIP_SECONDS,
     )
+    attempts: list[dict[str, Any]] = []
     pose = mp.solutions.pose.Pose(model_complexity=1)
     frame_index = 0
 
@@ -253,6 +296,10 @@ def assess_video(
             ok, frame = cap.read()
             if not ok:
                 break
+            timestamp = frame_index / fps
+            if timestamp > MAX_VIDEO_SECONDS:
+                break
+            frame_index += 1
             if not orient_auto and orient_meta in (90, 180, 270):
                 if orient_meta == 90:
                     frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
@@ -261,22 +308,47 @@ def assess_video(
                 elif orient_meta == 270:
                     frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
 
-            timestamp = frame_index / fps
-            frame_index += 1
-
             results: Any = pose.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             kinect_frame = usable_kinect_frame(
                 results,
                 settings.AI_MIN_VISIBILITY,
                 settings.AI_CAMERA_PITCH_DEG,
             )
-            recorder.add_frame(timestamp, kinect_frame)
-            if recorder.duration > MAX_CLIP_SECONDS:
-                break
+            fallback_recorder.add_frame(timestamp, kinect_frame)
+
+            was_recording = detector.state == "recording"
+            event = detector.update(timestamp, kinect_frame)
+            if event == "start":
+                recorder.reset()
+                for frame_time, stored_frame in detector.consume_pre_roll():
+                    recorder.add_frame(frame_time, stored_frame)
+            elif was_recording:
+                recorder.add_frame(timestamp, kinect_frame)
+
+            if event == "end":
+                attempts.append(evaluate(recorder))
+                recorder.reset()
+            elif event == "timeout":
+                attempts.append(
+                    _skipped_attempt(
+                        recorder, "Chưa trở về tư thế ban đầu trước thời gian tối đa"
+                    )
+                )
+                recorder.reset()
     finally:
         cap.release()
         pose.close()
 
-    return _evaluate_recorder(
-        runtime, recorder, expected_exercise=expected_exercise, pass_score=pass_score
-    )
+    if detector.state == "recording" and len(recorder):
+        attempts.append(evaluate(recorder))
+    if not attempts and len(fallback_recorder):
+        attempts.append(evaluate(fallback_recorder))
+    if not attempts:
+        attempts.append(
+            {
+                "duration_seconds": 0.0,
+                "visible_ratio": 0.0,
+                "skipped": "Video không đọc được frame hợp lệ nào",
+            }
+        )
+    return attempts

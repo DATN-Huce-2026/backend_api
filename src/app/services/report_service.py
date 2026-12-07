@@ -29,12 +29,10 @@ def patient_report(
         db, patient_id, from_date, to_date
     )
     completed = [s for s in sessions if s.status == SessionStatus.COMPLETED]
-    attempts = [
-        a
-        for s in completed
-        for a in s.attempts
-        if a.skipped_reason is None and a.passed is not None
-    ]
+    attempts = [a for s in completed for a in s.attempts if a.is_valid_rep]
+    wrong_exercise_reps = sum(
+        a.is_wrong_exercise for s in completed for a in s.attempts
+    )
     scores = [a.score for a in attempts if a.score is not None]
     daily: list[DailyProgress] = []
     day = from_date
@@ -44,10 +42,7 @@ def patient_report(
             s for s in completed if s.created_at.astimezone(LOCAL_TZ).date() == day
         ]
         today_attempts = [
-            a
-            for s in today_sessions
-            for a in s.attempts
-            if a.skipped_reason is None and a.passed is not None
+            a for s in today_sessions for a in s.attempts if a.is_valid_rep
         ]
         today_scores = [a.score for a in today_attempts if a.score is not None]
         daily.append(
@@ -56,6 +51,9 @@ def patient_report(
                 sessions=len(today_sessions),
                 valid_reps=len(today_attempts),
                 correct_reps=sum(a.passed is True for a in today_attempts),
+                wrong_exercise_reps=sum(
+                    a.is_wrong_exercise for s in today_sessions for a in s.attempts
+                ),
                 average_score=round(sum(today_scores) / len(today_scores), 1)
                 if today_scores
                 else None,
@@ -78,6 +76,8 @@ def patient_report(
         total_sessions=len(completed),
         valid_reps=len(attempts),
         correct_reps=sum(a.passed is True for a in attempts),
+        wrong_exercise_reps=wrong_exercise_reps,
+        attention_sessions=sum(s.needs_attention for s in completed),
         correct_rate_percent=(
             round(sum(a.passed is True for a in attempts) * 100 / len(attempts), 1)
             if attempts

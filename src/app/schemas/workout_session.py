@@ -86,6 +86,9 @@ class WorkoutSessionResponse(BaseModel):
     total_reps: int
     valid_reps: int
     correct_reps: int
+    wrong_exercise_reps: int
+    large_error_reps: int
+    needs_attention: bool
     errors_detail: list[dict[str, Any]]
     duration_seconds: float
     video_url: str | None

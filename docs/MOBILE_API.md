@@ -53,9 +53,13 @@ Tài liệu này mô tả toàn bộ API của hệ thống **Physio Rehab AI Ba
   ```json
   {
     "access_token": "eyJhbGciOiJIUzI1NiIs...",
-    "token_type": "bearer"
+    "refresh_token": "q3Vx2...",
+    "token_type": "bearer",
+    "expires_in": 86400
   }
   ```
+  - `expires_in`: số giây trước khi `access_token` hết hạn.
+  - `refresh_token`: lưu ở bộ nhớ an toàn của thiết bị (Keychain / Keystore), hạn mặc định 30 ngày (`REFRESH_TOKEN_EXPIRE_DAYS`). Dùng để lấy cặp token mới khi `access_token` hết hạn, không gửi kèm header `Authorization`.
 - **Lỗi thường gặp:** `401` (sai username/password), `403` (tài khoản đã bị khóa).
 
 ### 2.3. Lấy thông tin người dùng hiện tại
@@ -74,6 +78,24 @@ Tài liệu này mô tả toàn bộ API của hệ thống **Physio Rehab AI Ba
   }
   ```
   - `role`: `"patient"`, `"doctor"` hoặc `"admin"`.
+
+### 2.4. Làm mới token
+- **Endpoint:** `POST /api/auth/refresh`
+- **Auth:** Không
+- **Body (`application/json`):** `{"refresh_token": "q3Vx2..."}`
+- **Response `200 OK`:** cùng dạng với đăng nhập, gồm `access_token` và `refresh_token` **mới**.
+- **Lưu ý:**
+  - Mỗi `refresh_token` chỉ dùng được một lần. Sau khi gọi thành công, phải thay token cũ bằng token mới trong bộ nhớ.
+  - Nếu một token đã dùng rồi bị gửi lại, server coi là bị lộ và thu hồi mọi `refresh_token` của tài khoản; người dùng phải đăng nhập lại.
+  - Khi nhiều request cùng nhận `401` vì `access_token` hết hạn, app chỉ gọi refresh **một lần** rồi gửi lại các request đó.
+- **Lỗi thường gặp:** `401` (token không tồn tại, đã hết hạn hoặc đã bị thu hồi; chuyển về màn đăng nhập), `403` (tài khoản đã bị khóa).
+
+### 2.5. Đăng xuất
+- **Endpoint:** `POST /api/auth/logout`
+- **Auth:** Không
+- **Body (`application/json`):** `{"refresh_token": "q3Vx2..."}`
+- **Response `204 No Content`:** thu hồi `refresh_token`. Luôn trả `204` kể cả khi token không hợp lệ. App xoá cả hai token khỏi bộ nhớ.
+- Khi admin khóa tài khoản, mọi `refresh_token` của tài khoản đó bị thu hồi.
 
 ---
 
@@ -222,7 +244,7 @@ Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ
 - **Endpoint:** `GET /api/patients/{patient_id}/report?from=2026-12-01&to=2026-12-30`
 - **Auth:** Có; bệnh nhân chỉ xem báo cáo của chính mình.
 - **Query:** Bắt buộc có `from` và `to` theo định dạng `YYYY-MM-DD`; tối đa 93 ngày lịch.
-- **Response `200 OK`:** Object gồm `total_sessions`, `valid_reps`, `correct_reps`, `correct_rate_percent`, `average_score`, `scheduled_exercises`, `completed_exercises`, `adherence_percent`, các map `error_types` / `body_parts` / `severities` và mảng `daily`. Response mẫu đầy đủ xem [CARE_API.md](CARE_API.md#doctor-progress-and-feedback).
+- **Response `200 OK`:** Object gồm `total_sessions`, `valid_reps`, `correct_reps`, `wrong_exercise_reps`, `attention_sessions`, `correct_rate_percent`, `average_score`, `scheduled_exercises`, `completed_exercises`, `adherence_percent`, các map `error_types` / `body_parts` / `severities` và mảng `daily`. Response mẫu đầy đủ xem [CARE_API.md](CARE_API.md#doctor-progress-and-feedback).
 
 ---
 
@@ -230,7 +252,7 @@ Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ
 
 Backend hỗ trợ **2 chế độ tập**:
 - **Luồng A — Camera Realtime (`mode = "realtime"`):** Mobile chạy MediaPipe trên thiết bị, cắt từng lần tập (1 rep) và gửi tọa độ 3D lên để chấm tức thì.
-- **Luồng B — Quay Video Offline (`mode = "offline_video"`):** Mobile quay video (3–60 giây) rồi upload file lên để server chấm ngầm.
+- **Luồng B — Quay Video Offline (`mode = "offline_video"`):** Mobile quay video (tối đa 300 giây, có thể gồm nhiều rep) rồi upload file lên để server chấm ngầm. Server tự tách từng rep (bắt đầu và kết thúc ở tư thế đứng yên ban đầu, mỗi rep 3–60 giây); nếu không tách được rep nào thì chấm cả video như 1 rep.
 
 ---
 
@@ -272,6 +294,9 @@ Quy trình gọi API:
     "total_reps": 0,
     "valid_reps": 0,
     "correct_reps": 0,
+    "wrong_exercise_reps": 0,
+    "large_error_reps": 0,
+    "needs_attention": false,
     "errors_detail": [],
     "duration_seconds": 0.0,
     "video_url": null,
@@ -342,6 +367,9 @@ Quy trình gọi API:
       "total_reps": 1,
       "valid_reps": 1,
       "correct_reps": 1,
+      "wrong_exercise_reps": 0,
+      "large_error_reps": 0,
+      "needs_attention": false,
       "...": "..."
     }
   }
@@ -382,7 +410,7 @@ Quy trình gọi API:
 
 Quy trình gọi API:
 1. `POST /api/sessions/video` $\rightarrow$ nhận `202 Accepted` với `id` và `status = "processing"`.
-2. Polling `GET /api/sessions/{id}` mỗi 1.5–2 giây cho đến khi `status` chuyển thành `"completed"` hoặc `"failed"`.
+2. Polling `GET /api/sessions/{id}` mỗi 1.5–2 giây cho đến khi `status` chuyển thành `"completed"` hoặc `"failed"`. Mỗi rep tách được là một phần tử trong `attempts`; phiên chỉ `"failed"` khi mọi rep đều bị bỏ qua (`skipped_reason`).
 
 #### B1. Upload video bài tập
 - **Endpoint:** `POST /api/sessions/video`
@@ -391,7 +419,7 @@ Quy trình gọi API:
 - **Form Data:**
   | Field | Kiểu | Bắt buộc | Ràng buộc | Mô tả |
   | :--- | :--- | :---: | :--- | :--- |
-  | `file` | `File` | Có | `.mp4`, `.webm`, `.avi`, `.mov`, `.mkv`, `<= 100 MB` | File video 1 lần tập (thời lượng hợp lệ 3–60 giây) |
+  | `file` | `File` | Có | `.mp4`, `.webm`, `.avi`, `.mov`, `.mkv`, `<= 100 MB` | Video tập, có thể gồm nhiều rep; server chỉ đọc 300 giây đầu, mỗi rep hợp lệ dài 3–60 giây |
   | `expected_exercise_code` | `string` | Không | `CTK`, `ELK`, `RTK` trong mapping hiện tại | Bỏ trống nếu muốn AI tự nhận diện bài tập |
   | `prescription_id` | `int` | Không | Phác đồ phải thuộc bệnh nhân và được xếp lịch hôm nay | Gắn video với phác đồ; bài tập và ngưỡng điểm được lấy từ phác đồ. |
 - **Response `202 Accepted`:**
@@ -411,6 +439,9 @@ Quy trình gọi API:
     "total_reps": 0,
     "valid_reps": 0,
     "correct_reps": 0,
+    "wrong_exercise_reps": 0,
+    "large_error_reps": 0,
+    "needs_attention": false,
     "errors_detail": [],
     "duration_seconds": 0.0,
     "video_url": "videos/user_1/96660a4f11214356a5ec7aab91eb2bd8.mp4",
@@ -460,6 +491,9 @@ Quy trình gọi API:
     "total_reps": 1,
     "valid_reps": 1,
     "correct_reps": 1,
+    "wrong_exercise_reps": 0,
+    "large_error_reps": 0,
+    "needs_attention": false,
     "errors_detail": [
       {
         "attempt_index": 1,
