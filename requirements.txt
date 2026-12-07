@@ -11,4 +11,7 @@ alembic>=1.13,<2.0
 
 
 # Keep inference code aligned with the production model release.
-rehab-mtl[inference] @ git+https://github.com/DATN-Huce-2026/physiotherapy_multi_task_learning.git@model-v12.1
+rehab-mtl @ git+https://github.com/DATN-Huce-2026/physiotherapy_multi_task_learning.git@model-v15
+mediapipe==0.10.15
+opencv-python>=4.8
+numpy<2

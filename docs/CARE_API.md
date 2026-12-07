@@ -203,7 +203,7 @@ Realtime session request example:
 
 For video upload, send `file` plus optional form fields `prescription_id` and `expected_exercise_code`. A successful request returns `202 Accepted` with a `WorkoutSessionResponse`; the response includes `prescription_id` and `pass_score` when linked to a prescription.
 
-The backend checks that the prescription belongs to the patient and is scheduled for the current day. A clip represents one rep, as described in [MOBILE_API.md](MOBILE_API.md). The installed AI package must support the exercise code; otherwise session creation returns `400`. The exercise catalog has eight seeded codes, while the AI mapping in the currently tested environment includes `CTK`, `ELK`, and `RTK` only. The tested environment also lacks the configured model checkpoint, so skeleton assessment and video upload return `503` until the checkpoint is installed.
+The backend checks that the prescription belongs to the patient and is scheduled for the current day. A realtime attempt represents one rep; an uploaded video is split into reps by the server, as described in [MOBILE_API.md](MOBILE_API.md). When a session has an expected exercise, the AI scores errors against that exercise. An attempt recognised as a different exercise gets `error_type = "WrongExercise"` and score `0`. It is counted in `wrong_exercise_reps` and excluded from `valid_reps`, the average score, the prescription progress and `error_types`. `detected_exercise_code` is the exercise the model recognised, which can differ from the expected one. Each session also returns `large_error_reps`, the number of valid reps with severity `LargeError` (wrong-exercise reps are not counted). `needs_attention` is `true` when `large_error_reps >= 3` or the session score is below `50`. The patient report counts these completed sessions in `attention_sessions`. The installed AI package must support the exercise code; otherwise session creation returns `400`. The exercise catalog has eight seeded codes, while the AI mapping in the currently tested environment includes `CTK`, `ELK`, and `RTK` only. The tested environment also lacks the configured model checkpoint, so skeleton assessment and video upload return `503` until the checkpoint is installed.
 
 ## Doctor progress and feedback
 
@@ -234,6 +234,8 @@ The report query requires both `from` and `to` (`YYYY-MM-DD`), with a maximum ra
   "total_sessions": 1,
   "valid_reps": 10,
   "correct_reps": 8,
+  "wrong_exercise_reps": 0,
+  "attention_sessions": 0,
   "correct_rate_percent": 80.0,
   "average_score": 75.5,
   "scheduled_exercises": 2,
@@ -248,6 +250,7 @@ The report query requires both `from` and `to` (`YYYY-MM-DD`), with a maximum ra
       "sessions": 1,
       "valid_reps": 10,
       "correct_reps": 8,
+      "wrong_exercise_reps": 0,
       "average_score": 75.5
     }
   ]

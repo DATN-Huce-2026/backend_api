@@ -26,6 +26,10 @@ if TYPE_CHECKING:
     from app.models.workout_attempt import WorkoutAttempt
 
 
+ATTENTION_LARGE_ERROR_REPS = 3
+ATTENTION_SCORE_BELOW = 50.0
+
+
 class SessionMode(str, enum.Enum):
     REALTIME = "realtime"
     OFFLINE_VIDEO = "offline_video"
@@ -85,6 +89,12 @@ class WorkoutSession(Base):
     total_reps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     valid_reps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     correct_reps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    wrong_exercise_reps: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    large_error_reps: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
     errors_detail: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB,
         default=list,
@@ -111,3 +121,9 @@ class WorkoutSession(Base):
         cascade="all, delete-orphan",
         order_by="WorkoutAttempt.attempt_index.asc()",
     )
+
+    @property
+    def needs_attention(self) -> bool:
+        return (self.large_error_reps or 0) >= ATTENTION_LARGE_ERROR_REPS or (
+            self.score is not None and self.score < ATTENTION_SCORE_BELOW
+        )
