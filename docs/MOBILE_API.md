@@ -53,9 +53,13 @@ Tài liệu này mô tả toàn bộ API của hệ thống **Physio Rehab AI Ba
   ```json
   {
     "access_token": "eyJhbGciOiJIUzI1NiIs...",
-    "token_type": "bearer"
+    "refresh_token": "q3Vx2...",
+    "token_type": "bearer",
+    "expires_in": 86400
   }
   ```
+  - `expires_in`: số giây trước khi `access_token` hết hạn.
+  - `refresh_token`: lưu ở bộ nhớ an toàn của thiết bị (Keychain / Keystore), hạn mặc định 30 ngày (`REFRESH_TOKEN_EXPIRE_DAYS`). Dùng để lấy cặp token mới khi `access_token` hết hạn, không gửi kèm header `Authorization`.
 - **Lỗi thường gặp:** `401` (sai username/password), `403` (tài khoản đã bị khóa).
 
 ### 2.3. Lấy thông tin người dùng hiện tại
@@ -74,6 +78,24 @@ Tài liệu này mô tả toàn bộ API của hệ thống **Physio Rehab AI Ba
   }
   ```
   - `role`: `"patient"`, `"doctor"` hoặc `"admin"`.
+
+### 2.4. Làm mới token
+- **Endpoint:** `POST /api/auth/refresh`
+- **Auth:** Không
+- **Body (`application/json`):** `{"refresh_token": "q3Vx2..."}`
+- **Response `200 OK`:** cùng dạng với đăng nhập, gồm `access_token` và `refresh_token` **mới**.
+- **Lưu ý:**
+  - Mỗi `refresh_token` chỉ dùng được một lần. Sau khi gọi thành công, phải thay token cũ bằng token mới trong bộ nhớ.
+  - Nếu một token đã dùng rồi bị gửi lại, server coi là bị lộ và thu hồi mọi `refresh_token` của tài khoản; người dùng phải đăng nhập lại.
+  - Khi nhiều request cùng nhận `401` vì `access_token` hết hạn, app chỉ gọi refresh **một lần** rồi gửi lại các request đó.
+- **Lỗi thường gặp:** `401` (token không tồn tại, đã hết hạn hoặc đã bị thu hồi; chuyển về màn đăng nhập), `403` (tài khoản đã bị khóa).
+
+### 2.5. Đăng xuất
+- **Endpoint:** `POST /api/auth/logout`
+- **Auth:** Không
+- **Body (`application/json`):** `{"refresh_token": "q3Vx2..."}`
+- **Response `204 No Content`:** thu hồi `refresh_token`. Luôn trả `204` kể cả khi token không hợp lệ. App xoá cả hai token khỏi bộ nhớ.
+- Khi admin khóa tài khoản, mọi `refresh_token` của tài khoản đó bị thu hồi.
 
 ---
 
