@@ -1,0 +1,78 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to deploy (vN or commit sha). Empty = latest commit on main"
+        required: false
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.repository == 'DATN-Huce-2026/backend_api' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE_TAG: ${{ inputs.tag || github.event.workflow_run.head_sha || github.sha }}
+      APP_DIR: /opt/backend_api
+      TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.IMAGE_TAG }}
+
+      - name: Prepare SSH and env
+        env:
+          ENV_FILE: ${{ secrets.ENV_FILE }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$ENV_FILE" > .env
+
+      - name: Copy files
+        run: |
+          scp .env "$TARGET:$APP_DIR/.env"
+          scp docker/docker-compose.yml "$TARGET:$APP_DIR/docker/docker-compose.yml"
+
+      - name: Log in to GHCR on server
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | ssh "$TARGET" "docker login ghcr.io -u $GITHUB_ACTOR --password-stdin"
+
+      - name: Pull and restart
+        run: |
+          ssh "$TARGET" "IMAGE_TAG=$IMAGE_TAG APP_DIR=$APP_DIR bash -s" <<'EOF'
+          set -e
+          cd "$APP_DIR"
+          chmod 600 .env
+          COMPOSE="docker compose --env-file .env -f docker/docker-compose.yml"
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          $COMPOSE pull api
+          $COMPOSE up -d --no-build db minio api
+          docker image prune -af
+          PORT=$(grep -E '^APP_PORT=' .env | cut -d= -f2)
+          for i in $(seq 1 60); do
+            curl -fsS "http://localhost:$PORT/openapi.json" > /dev/null && exit 0
+            sleep 3
+          done
+          docker logs --tail 100 physio_api
+          exit 1
+          EOF
