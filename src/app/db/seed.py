@@ -7,6 +7,7 @@ from app.core.security import hash_password
 from app.db.database import SessionLocal
 from app.models.exercise import Exercise
 from app.models.user import User, UserRole
+from app.repositories import user_repository
 
 DEFAULT_EXERCISES: tuple[dict[str, str], ...] = (
     {
@@ -131,6 +132,33 @@ def seed_default_exercises(db: Session) -> list[str]:
     return created_codes
 
 
+def seed_users(db: Session) -> list[str]:
+    admin = user_repository.get_by_username(db, settings.ADMIN_USERNAME.strip().lower())
+    created_usernames: list[str] = []
+    for item in sorted(settings.SEED_USERS, key=lambda seed_user: seed_user.role == "patient"):
+        if user_repository.get_by_username(db, item.username) is not None:
+            continue
+
+        doctor_id = None
+        if item.doctor:
+            doctor = user_repository.get_by_username(db, item.doctor)
+            if doctor is None or doctor.role != UserRole.DOCTOR:
+                raise ValueError(f"Seed user '{item.username}': doctor '{item.doctor}' not found.")
+            doctor_id = doctor.id
+
+        user_repository.create(
+            db,
+            username=item.username,
+            full_name=item.full_name,
+            password_hash=hash_password(item.password),
+            role=UserRole(item.role),
+            created_by_id=admin.id if admin else None,
+            patient_doctor_id=doctor_id,
+        )
+        created_usernames.append(item.username)
+    return created_usernames
+
+
 def seed_all() -> None:
     with SessionLocal() as db:
         created = seed_default_admin(db)
@@ -138,6 +166,10 @@ def seed_all() -> None:
             print(f"Seeded default admin user: '{settings.ADMIN_USERNAME}'")
         else:
             print(f"Default admin user '{settings.ADMIN_USERNAME}' already exists.")
+
+        created_users = seed_users(db)
+        if created_users:
+            print(f"Seeded users: {', '.join(created_users)}")
 
         created_exercises = seed_default_exercises(db)
         if created_exercises:

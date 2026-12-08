@@ -1,8 +1,30 @@
 from pathlib import Path
+from typing import Annotated, Literal
 
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parents[3]
+
+Username = Annotated[
+    str,
+    BeforeValidator(lambda value: value.strip().lower() if isinstance(value, str) else value),
+    StringConstraints(min_length=3, max_length=50, pattern=r"^[a-z0-9_.-]+$"),
+]
+
+
+class SeedUser(BaseModel):
+    username: Username
+    password: str = Field(min_length=6, max_length=72)
+    full_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    role: Literal["admin", "doctor", "patient"]
+    doctor: Username | None = None
+
+    @model_validator(mode="after")
+    def _doctor_only_for_patient(self) -> "SeedUser":
+        if self.doctor and self.role != "patient":
+            raise ValueError(f"Seed user '{self.username}': 'doctor' is only allowed for patient accounts.")
+        return self
 
 
 class Settings(BaseSettings):
@@ -19,6 +41,8 @@ class Settings(BaseSettings):
     ADMIN_USERNAME: str
     ADMIN_PASSWORD: str
     ADMIN_FULL_NAME: str
+
+    SEED_USERS: list[SeedUser] = Field(default_factory=list)
 
     CORS_ORIGINS: list[str]
 
