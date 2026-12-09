@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.db.database import get_db
@@ -13,7 +13,6 @@ from app.schemas.care import (
     PatientReport,
     PatientSummary,
     PlanItem,
-    PrescriptionCreate,
     PrescriptionResponse,
     PrescriptionUpdate,
 )
@@ -61,19 +60,6 @@ def update_patient_profile(
     actor: User = Depends(get_current_user),
 ) -> PatientProfileResponse:
     return patient_service.update_profile(db, patient_id, actor, payload)
-
-
-@router.post(
-    "/prescriptions",
-    response_model=PrescriptionResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def create_prescription(
-    payload: PrescriptionCreate,
-    db: Session = Depends(get_db),
-    actor: User = Depends(get_current_user),
-) -> PrescriptionResponse:
-    return prescription_service.create_prescription(db, actor, payload)
 
 
 @router.patch("/prescriptions/{prescription_id}", response_model=PrescriptionResponse)

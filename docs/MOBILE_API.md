@@ -157,9 +157,11 @@ Danh mục được tạo sẵn với 8 mã: **`CTK`, `ELK`, `RTK`, `SFL`, `SFR`
 
 ---
 
-## 4. Hồ sơ bệnh nhân và phác đồ tập
+## 4. Hồ sơ bệnh nhân, khóa học và phác đồ tập
 
-Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ đọc hồ sơ và phác đồ của chính mình. Bác sĩ/admin dùng các endpoint quản trị ở [CARE_API.md](CARE_API.md).
+Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ đọc hồ sơ, khóa học và phác đồ của chính mình.
+
+Bác sĩ giao cho bệnh nhân một **khóa học**: giáo án theo từng ngày, mỗi ngày gồm một hoặc nhiều bài tập với số rep cần đạt. Ngày 1 là `start_date`, ngày 2 là ngày lịch kế tiếp... Bỏ một ngày thì hôm sau vẫn tập ngày kế tiếp của khóa; bài của ngày bị bỏ có trạng thái `missed`. Mỗi bệnh nhân chỉ có tối đa 1 khóa đang tập. Bác sĩ/admin dùng các endpoint quản trị ở [CARE_API.md](CARE_API.md).
 
 ### 4.1. Đọc hồ sơ của tôi
 - **Endpoint:** `GET /api/patients/{patient_id}/profile`
@@ -178,26 +180,102 @@ Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ
   }
   ```
 
-### 4.2. Lấy các phác đồ của tôi
+### 4.2. Khóa học hiện tại của tôi
+- **Endpoint:** `GET /api/courses/me/current`
+- **Auth:** Có; chỉ tài khoản bệnh nhân.
+- **Response `200 OK`:** `CourseResponse` của khóa đang tập, hoặc `null` nếu không có khóa nào đang tập.
+  ```json
+  {
+    "id": 4,
+    "patient_id": 5,
+    "doctor_id": 3,
+    "doctor_full_name": "Nguyễn Thị B",
+    "name": "Phục hồi gối",
+    "notes": "Dừng lại nếu đau tăng",
+    "start_date": "2026-12-10",
+    "end_date": "2026-12-12",
+    "status": "active",
+    "total_days": 3,
+    "current_day": 2,
+    "total_items": 4,
+    "completed_items": 1,
+    "missed_items": 0,
+    "cancelled_at": null,
+    "created_at": "2026-12-09T08:00:00Z",
+    "days": [
+      {
+        "day": 1,
+        "date": "2026-12-10",
+        "status": "completed",
+        "items": [
+          {
+            "prescription_id": 21,
+            "exercise_id": 2,
+            "exercise_code": "CTK",
+            "exercise_name": "CTK - Che mặt",
+            "guide_url": null,
+            "guide_image_url": "/api/exercises/2/media/image",
+            "guide_video_url": "/api/exercises/2/media/video",
+            "target_reps": 3,
+            "pass_score": null,
+            "notes": null,
+            "status": "completed",
+            "valid_reps": 3,
+            "sessions": [
+              {
+                "id": 40,
+                "status": "completed",
+                "score": 78.5,
+                "valid_reps": 3,
+                "correct_reps": 2,
+                "needs_attention": false,
+                "review_status": "reviewed",
+                "review_result": "passed",
+                "reviewed_at": "2026-12-10T12:00:00Z",
+                "created_at": "2026-12-10T09:00:00Z"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+  ```
+  - `status` của khóa: `active` (đang tập), `completed` (đã qua ngày cuối), `cancelled` (bác sĩ huỷ).
+  - `current_day`: hôm nay là ngày thứ mấy của khóa; `null` nếu hôm nay khóa không chạy.
+  - `status` của từng bài và từng ngày:
+    - `upcoming`: chưa tới ngày;
+    - `not_started`: hôm nay, chưa nộp;
+    - `in_progress`: hôm nay, đã nộp nhưng chưa đủ rep;
+    - `completed`: đủ rep hợp lệ;
+    - `missed`: đã qua ngày mà chưa đủ rep;
+    - `cancelled`: bị huỷ cùng khóa.
+  - `sessions`: các video đã nộp cho bài đó, kèm điểm AI và trạng thái bác sĩ đánh giá (xem mục 5).
+
+Danh sách mọi khóa học (cả đã xong và đã huỷ): `GET /api/patients/{patient_id}/courses`, trả `CourseResponse[]` mới nhất trước. Chi tiết một khóa: `GET /api/courses/{course_id}`.
+
+### 4.3. Lấy các phác đồ của tôi
 - **Endpoint:** `GET /api/patients/{patient_id}/prescriptions`
 - **Auth:** Có
 - **Input:** Path `patient_id`; không có body.
-- **Response `200 OK`:** Mảng `PrescriptionResponse[]`, gồm phác đồ hiện tại và cũ. Mỗi phần tử có dạng:
+- **Response `200 OK`:** Mảng `PrescriptionResponse[]`, gồm từng bài của từng ngày trong mọi khóa học và các phác đồ lẻ cũ. Bài trong khóa có `course_id`, `day_index` (ngày thứ mấy), `sets = 1` và `start_date = end_date` = ngày tập. Mỗi phần tử có dạng:
   ```json
   {
     "id": 17,
     "patient_id": 5,
     "doctor_id": 3,
     "exercise_id": 2,
+    "course_id": 4,
+    "day_index": 1,
     "exercise_code": "CTK",
     "exercise_name": "CTK - Che mặt",
     "guide_url": null,
-    "target_reps": 10,
-    "sets": 2,
-    "rest_seconds": 60,
-    "weekdays": [0, 2, 4],
-    "start_date": "2026-12-02",
-    "end_date": "2026-12-30",
+    "target_reps": 3,
+    "sets": 1,
+    "rest_seconds": 0,
+    "weekdays": [],
+    "start_date": "2026-12-10",
+    "end_date": "2026-12-10",
     "pass_score": 50,
     "notes": "Tập trong giới hạn an toàn",
     "is_active": true,
@@ -205,11 +283,11 @@ Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ
   }
   ```
 
-### 4.3. Lấy kế hoạch tập trong ngày
+### 4.4. Lấy kế hoạch tập trong ngày
 - **Endpoint:** `GET /api/prescriptions/me/today?day=2026-12-02`
 - **Auth:** Có; chỉ tài khoản bệnh nhân.
 - **Query:** `day` (`YYYY-MM-DD`) tùy chọn; bỏ qua để lấy ngày hiện tại theo múi giờ Việt Nam.
-- **Response `200 OK`:** Mảng `PlanItem[]`. `target_total_reps = target_reps × sets`; chỉ rep hợp lệ được cộng vào `valid_reps`.
+- **Response `200 OK`:** Mảng `PlanItem[]` gồm các bài của ngày tương ứng trong khóa học đang tập. Khi tập hoặc nộp video cho bài, gửi `prescription.id` làm `prescription_id`. `target_total_reps = target_reps × sets`; chỉ rep hợp lệ được cộng vào `valid_reps`.
   ```json
   [
     {
@@ -218,15 +296,17 @@ Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ
         "patient_id": 5,
         "doctor_id": 3,
         "exercise_id": 2,
+        "course_id": 4,
+        "day_index": 1,
         "exercise_code": "CTK",
         "exercise_name": "CTK - Che mặt",
         "guide_url": null,
-        "target_reps": 10,
-        "sets": 2,
-        "rest_seconds": 60,
-        "weekdays": [0, 2, 4],
-        "start_date": "2026-12-02",
-        "end_date": "2026-12-30",
+        "target_reps": 3,
+        "sets": 1,
+        "rest_seconds": 0,
+        "weekdays": [],
+        "start_date": "2026-12-10",
+        "end_date": "2026-12-10",
         "pass_score": 50,
         "notes": null,
         "is_active": true,
@@ -234,17 +314,46 @@ Các endpoint dưới đây dành cho tài khoản `patient`; bệnh nhân chỉ
       },
       "status": "not_started",
       "valid_reps": 0,
-      "target_total_reps": 20
+      "target_total_reps": 3
     }
   ]
   ```
   `status` là `not_started`, `in_progress` hoặc `completed`.
 
-### 4.4. Xem báo cáo tiến độ của tôi
+### 4.5. Xem báo cáo tiến độ của tôi
 - **Endpoint:** `GET /api/patients/{patient_id}/report?from=2026-12-01&to=2026-12-30`
 - **Auth:** Có; bệnh nhân chỉ xem báo cáo của chính mình.
 - **Query:** Bắt buộc có `from` và `to` theo định dạng `YYYY-MM-DD`; tối đa 93 ngày lịch.
-- **Response `200 OK`:** Object gồm `total_sessions`, `valid_reps`, `correct_reps`, `wrong_exercise_reps`, `attention_sessions`, `correct_rate_percent`, `average_score`, `scheduled_exercises`, `completed_exercises`, `adherence_percent`, các map `error_types` / `body_parts` / `severities` và mảng `daily`. Response mẫu đầy đủ xem [CARE_API.md](CARE_API.md#doctor-progress-and-feedback).
+- **Response `200 OK`:** Object gồm `total_sessions`, `valid_reps`, `correct_reps`, `wrong_exercise_reps`, `attention_sessions`, `correct_rate_percent`, `average_score`, `scheduled_exercises`, `completed_exercises`, `adherence_percent`, các map `error_types` / `body_parts` / `severities` và mảng `daily`. Response mẫu đầy đủ xem [CARE_API.md](CARE_API.md#patient-report).
+
+### 4.6. Thông báo
+- **Danh sách:** `GET /api/notifications?unread_only=false&skip=0&limit=50`, mới nhất trước.
+- **Số chưa đọc (badge chuông):** `GET /api/notifications/unread-count` → `{"count": 3}`.
+- **Đánh dấu đã đọc:** `POST /api/notifications/{id}/read`; đọc tất cả: `POST /api/notifications/read-all` → `{"updated": 3}`.
+- **Response mỗi thông báo:**
+  ```json
+  {
+    "id": 12,
+    "type": "session_reviewed",
+    "title": "Bác sĩ đã đánh giá video",
+    "body": "BS Nguyễn Thị B đánh giá video CTK - Che mặt nộp ngày 10/12/2026: Cần tập lại. Nhận xét: Gối chụm vào trong",
+    "data": {"session_id": 40, "patient_id": 5, "course_id": 4, "day_index": 1, "review_result": "needs_retry"},
+    "read_at": null,
+    "created_at": "2026-12-10T12:00:00Z"
+  }
+  ```
+  `title` và `body` đã sẵn để hiển thị; dùng `type` và `data` để mở đúng màn hình khi bấm.
+
+| `type` | Khi nào | Mở màn | `data` |
+| --- | --- | --- | --- |
+| `course_assigned` | Bác sĩ giao khóa mới | Chi tiết khóa | `course_id` |
+| `course_cancelled` | Khóa bị huỷ | Chi tiết khóa | `course_id` |
+| `daily_reminder` | Mỗi ngày từ 7:00 nếu bài hôm nay chưa xong | Bài hôm nay | `course_id`, `day_index`, `date` |
+| `ai_result_ready` | AI chấm xong video | Chi tiết buổi tập | `session_id`, `course_id`, `day_index` |
+| `ai_result_failed` | AI không chấm được video | Chi tiết buổi tập | `session_id`, `course_id`, `day_index` |
+| `session_reviewed` | Bác sĩ kết luận hoặc sửa kết luận | Chi tiết buổi tập | `session_id`, `course_id`, `day_index`, `review_result` |
+
+Hiện chưa có push về điện thoại; app gọi `unread-count` khi mở app hoặc quay lại màn hình chính để cập nhật badge.
 
 ---
 
@@ -302,6 +411,10 @@ Quy trình gọi API:
     "video_url": null,
     "error_message": null,
     "notes": null,
+    "review_status": null,
+    "review_result": null,
+    "reviewed_by_id": null,
+    "reviewed_at": null,
     "created_at": "2026-11-21T07:00:00Z",
     "completed_at": null
   }
@@ -576,6 +689,11 @@ Admin được quản lý toàn bộ dữ liệu; bác sĩ chỉ được xem b�
 | `GET /api/exercises/{exercise_id}/media/{kind}` | Xem ảnh/video hướng dẫn | `kind`: `image` hoặc `video`; API chuyển tiếp sang MinIO hoặc trả file local |
 | `GET /api/sessions` | Admin xem buổi tập của mọi bệnh nhân | Query: `skip`, `limit`, `user_id`, `exercise_code`, `mode`, `status` |
 | `PATCH /api/sessions/{session_id}/notes` | Admin hoặc bác sĩ phụ trách ghi nhận xét vào buổi tập | Body: `{"notes": "..."}` |
+| `POST /api/courses` | Bác sĩ phụ trách giao khóa học cho bệnh nhân | Body: `patient_id`, `name`, `start_date`, `notes`, `days[]` (`day`, `exercises[]` gồm `exercise_id`, `target_reps`, `pass_score`, `notes`) |
+| `PUT /api/courses/{course_id}/days/{day}` | Đổi bài của một ngày chưa tới | Body: `{"exercises": [...]}`; mảng rỗng = ngày nghỉ |
+| `POST /api/courses/{course_id}/cancel` | Huỷ khóa đang tập | — |
+| `GET /api/sessions/reviews` | Danh sách video chờ / đã đánh giá của bệnh nhân mình phụ trách | Query: `review_status` (`pending` \| `reviewed`), `patient_id`, `skip`, `limit` |
+| `PUT /api/sessions/{session_id}/review` | Bác sĩ kết luận về một video | Body: `{"result": "passed" \| "needs_retry", "comment": "..."}` |
 
 The admin UI creates the exercise with `POST /api/exercises`, then uploads its selected files with `POST /api/exercises/{exercise_id}/media`. Uploading only one media kind leaves the other existing guide file unchanged.
 
@@ -604,6 +722,10 @@ The admin UI creates the exercise with `POST /api/exercises`, then uploads its s
 1. **Hiển thị khung hướng dẫn quay trên Mobile:** Nhắc người tập đặt điện thoại sao cho lấy được **từ đầu tới mũi chân** (không bị cắt chân/đầu gối ở cạnh dưới màn hình) và quay trong khoảng **3 – 60 giây**.
 2. **Kiểm tra trước ở Mobile trước khi upload:** Nên chặn sớm nếu video `< 3s`, `> 60s`, hoặc dung lượng `> 100 MB` để đỡ tốn 4G/Wi-Fi upload lên rồi mới bị báo lỗi.
 3. **Polling kết quả:** Sau khi nhận `202 Accepted`, Mobile polling `GET /api/sessions/{id}` mỗi **1.5 – 2 giây** (đặt timeout tối đa khoảng 60–90 giây) cho tới khi `status` là `"completed"` hoặc `"failed"`. Nếu `"failed"`, hiển thị `error_message` cho người dùng.
+4. **Kết quả của bác sĩ:** Sau khi AI chấm xong, video chờ bác sĩ đánh giá:
+   - `review_status = "pending"`: hiển thị "Đang chờ bác sĩ đánh giá" cùng điểm AI.
+   - `review_status = "reviewed"`: hiển thị kết luận `review_result` (`passed` = Đạt, `needs_retry` = Cần tập lại) và nhận xét `notes` của bác sĩ. Kết luận này là kết quả cuối, có thể khác điểm AI.
+   - `review_status = null`: buổi tập realtime hoặc video đang xử lý, không có bước bác sĩ đánh giá.
 
 ### 7.3. Lưu ý hiển thị trạng thái kết quả (`verdict`) trên UI
 Model có **3 trạng thái** ở `verdict` (không phải chỉ 2 trạng thái Đúng/Sai):

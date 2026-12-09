@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     S3_REGION: str
     S3_PRESIGNED_EXPIRE_SECONDS: int
 
+    NOTIFICATION_JOBS_ENABLED: bool = True
+    NOTIFICATION_JOB_INTERVAL_SECONDS: int = Field(default=300, ge=30)
+    DAILY_REMINDER_HOUR: int = Field(default=7, ge=0, le=23)
+
     @property
     def resolved_model_path(self) -> Path:
         path = Path(self.AI_MODEL_PATH)

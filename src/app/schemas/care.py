@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.user import UserResponse
 
@@ -26,31 +26,6 @@ class PatientSummary(BaseModel):
     doctor_id: int | None
 
 
-class PrescriptionCreate(BaseModel):
-    patient_id: int
-    exercise_id: int
-    target_reps: int = Field(ge=1, le=100)
-    sets: int = Field(ge=1, le=20)
-    rest_seconds: int = Field(default=0, ge=0, le=3600)
-    weekdays: list[int] = Field(default_factory=list)
-    start_date: date
-    end_date: date
-    pass_score: float | None = Field(default=None, ge=0, le=100)
-    notes: str | None = None
-
-    @model_validator(mode="after")
-    def validate_schedule(self) -> PrescriptionCreate:
-        if self.end_date < self.start_date:
-            raise ValueError("end_date must not be before start_date")
-        if len(set(self.weekdays)) != len(self.weekdays) or any(
-            day < 0 or day > 6 for day in self.weekdays
-        ):
-            raise ValueError(
-                "weekdays must contain unique values from 0 (Monday) to 6 (Sunday)"
-            )
-        return self
-
-
 class PrescriptionUpdate(BaseModel):
     target_reps: int | None = Field(default=None, ge=1, le=100)
     sets: int | None = Field(default=None, ge=1, le=20)
@@ -70,6 +45,8 @@ class PrescriptionResponse(BaseModel):
     patient_id: int
     doctor_id: int
     exercise_id: int
+    course_id: int | None = None
+    day_index: int | None = None
     exercise_code: str
     exercise_name: str
     guide_url: str | None

@@ -2,11 +2,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
+from app.core.timezone import LOCAL_TZ
 from app.models.prescription import Prescription
 from app.models.user import User
 from app.models.workout_session import SessionStatus, WorkoutSession
@@ -17,13 +17,10 @@ from app.repositories import (
 )
 from app.schemas.care import (
     PlanItem,
-    PrescriptionCreate,
     PrescriptionResponse,
     PrescriptionUpdate,
 )
-from app.services.patient_service import ensure_patient_access, get_profile
-
-LOCAL_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+from app.services.patient_service import ensure_patient_access
 
 
 def prescription_response(
@@ -35,6 +32,8 @@ def prescription_response(
         patient_id=prescription.patient_id,
         doctor_id=prescription.doctor_id,
         exercise_id=prescription.exercise_id,
+        course_id=prescription.course_id,
+        day_index=prescription.day_index,
         exercise_code=exercise.code,
         exercise_name=exercise.name,
         guide_url=exercise.guide_url,
@@ -75,29 +74,6 @@ def ensure_no_overlapping_prescription(
         )
 
 
-def create_prescription(
-    db: Session, actor: User, payload: PrescriptionCreate
-) -> PrescriptionResponse:
-    ensure_patient_access(db, payload.patient_id, actor, clinician=True)
-    profile = get_profile(db, payload.patient_id)
-    if profile is None or profile.doctor_id is None:
-        raise BadRequestError("Assign an active doctor before prescribing exercises.")
-    if exercise_repository.get_by_id(db, payload.exercise_id) is None:
-        raise NotFoundError(f"Exercise {payload.exercise_id} not found.")
-    ensure_no_overlapping_prescription(
-        db,
-        patient_id=payload.patient_id,
-        exercise_id=payload.exercise_id,
-        start_date=payload.start_date,
-        end_date=payload.end_date,
-    )
-    prescription = Prescription(
-        **payload.model_dump(), doctor_id=profile.doctor_id, is_active=True
-    )
-    prescription_repository.save(db, prescription)
-    return prescription_response(db, prescription)
-
-
 def get_prescription(db: Session, prescription_id: int) -> Prescription:
     prescription = prescription_repository.get_by_id(db, prescription_id)
     if prescription is None:
@@ -110,6 +86,8 @@ def update_prescription(
 ) -> PrescriptionResponse:
     prescription = get_prescription(db, prescription_id)
     ensure_patient_access(db, prescription.patient_id, actor, clinician=True)
+    if prescription.course_id is not None:
+        raise BadRequestError("Change course exercises through the course API.")
     changes = payload.model_dump(exclude_unset=True)
     for key in (
         "target_reps",

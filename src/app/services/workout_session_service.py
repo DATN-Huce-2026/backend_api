@@ -12,9 +12,20 @@ from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.db.database import SessionLocal
 from app.models.user import User, UserRole
 from app.models.workout_attempt import WorkoutAttempt
-from app.models.workout_session import SessionMode, SessionStatus, WorkoutSession
+from app.models.workout_session import (
+    ReviewResult,
+    SessionMode,
+    SessionStatus,
+    WorkoutSession,
+)
 from app.repositories import exercise_repository, workout_session_repository
-from app.services import ai_service, patient_service, prescription_service
+from app.schemas.workout_session import ReviewQueueItem, WorkoutSessionResponse
+from app.services import (
+    ai_service,
+    notification_service,
+    patient_service,
+    prescription_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +359,7 @@ def process_video_session_background(
                 session.error_message = str(exc)
                 session.completed_at = datetime.now(UTC)
                 workout_session_repository.save_session(db, session)
+            notification_service.notify_video_processed(db, session)
     finally:
         if cleanup_video_file:
             video_path.unlink(missing_ok=True)
@@ -400,6 +412,67 @@ def update_session_notes(
     patient_service.ensure_patient_access(db, session.user_id, actor, clinician=True)
     session.notes = notes.strip() if notes is not None and notes.strip() else None
     return workout_session_repository.save_session(db, session)
+
+
+def review_session(
+    db: Session,
+    *,
+    session_id: int,
+    result: ReviewResult,
+    comment: str | None,
+    actor: User,
+) -> WorkoutSession:
+    session = workout_session_repository.get_by_id(db, session_id)
+    if session is None:
+        raise NotFoundError(f"Workout session {session_id} not found.")
+    patient_service.ensure_patient_access(db, session.user_id, actor, clinician=True)
+    if not session.is_reviewable:
+        raise BadRequestError(
+            "Only uploaded video sessions that finished AI processing can be reviewed."
+        )
+    session.review_result = result
+    session.notes = comment.strip() if comment is not None and comment.strip() else None
+    session.reviewed_by_id = actor.id
+    session.reviewed_at = datetime.now(UTC)
+    session = workout_session_repository.save_session(db, session)
+    notification_service.notify_session_reviewed(db, session, actor)
+    return session
+
+
+def list_review_queue(
+    db: Session,
+    *,
+    actor: User,
+    reviewed: bool,
+    patient_id: int | None,
+    skip: int,
+    limit: int,
+) -> list[ReviewQueueItem]:
+    if patient_id is not None:
+        patient_service.ensure_patient_access(db, patient_id, actor, clinician=True)
+    rows = workout_session_repository.list_review_queue(
+        db,
+        reviewed=reviewed,
+        doctor_id=actor.id if actor.role == UserRole.DOCTOR else None,
+        patient_id=patient_id,
+        skip=skip,
+        limit=limit,
+    )
+    return [
+        ReviewQueueItem(
+            session=WorkoutSessionResponse.model_validate(session),
+            patient_id=patient.id,
+            patient_full_name=patient.full_name,
+            exercise_name=exercise.name if exercise else None,
+            course_id=course.id if course else None,
+            course_name=course.name if course else None,
+            day_index=prescription.day_index if prescription else None,
+            scheduled_date=prescription.start_date
+            if prescription and prescription.course_id
+            else None,
+        )
+        for session, patient, prescription, course, exercise in rows
+    ]
 
 
 def get_session_video_object_key(
