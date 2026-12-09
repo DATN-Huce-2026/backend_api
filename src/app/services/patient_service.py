@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
+from app.models.course import CourseStatus
 from app.models.patient_profile import PatientProfile
 from app.models.user import User, UserRole
 from app.repositories import (
+    course_repository,
     patient_profile_repository,
     prescription_repository,
     user_repository,
@@ -15,6 +19,7 @@ from app.schemas.care import (
     PatientProfileUpdate,
     PatientSummary,
 )
+from app.services import notification_service
 
 
 def get_patient(db: Session, patient_id: int) -> User:
@@ -82,6 +87,7 @@ def update_profile(
     for key, value in changes.items():
         setattr(profile, key, value)
     active_prescriptions = []
+    cancelled_course = None
     if "doctor_id" in changes:
         active_prescriptions = prescription_repository.list_active_by_patient(
             db, patient_id
@@ -91,7 +97,17 @@ def update_profile(
                 prescription.is_active = False
             else:
                 prescription.doctor_id = changes["doctor_id"]
+        course = course_repository.get_active_for_patient(db, patient_id)
+        if course is not None:
+            if changes["doctor_id"] is None:
+                course.status = CourseStatus.CANCELLED
+                course.cancelled_at = datetime.now(UTC)
+                cancelled_course = course
+            else:
+                course.doctor_id = changes["doctor_id"]
     patient_profile_repository.save(db, profile, prescriptions=active_prescriptions)
+    if cancelled_course is not None:
+        notification_service.notify_course_cancelled(db, cancelled_course)
     return profile_response(db, patient_id, profile)
 
 

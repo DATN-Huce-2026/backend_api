@@ -20,6 +20,10 @@ class Prescription(Base):
     )
     doctor_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     exercise_id: Mapped[int] = mapped_column(ForeignKey("exercises.id"), index=True)
+    course_id: Mapped[int | None] = mapped_column(
+        ForeignKey("courses.id", ondelete="CASCADE"), index=True
+    )
+    day_index: Mapped[int | None] = mapped_column(Integer)
     target_reps: Mapped[int] = mapped_column(Integer)
     sets: Mapped[int] = mapped_column(Integer)
     rest_seconds: Mapped[int] = mapped_column(Integer, default=0)

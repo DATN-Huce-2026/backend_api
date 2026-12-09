@@ -2,11 +2,23 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, case, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.models.course import Course
+from app.models.exercise import Exercise
+from app.models.patient_profile import PatientProfile
+from app.models.prescription import Prescription
+from app.models.user import User
 from app.models.workout_attempt import WorkoutAttempt
-from app.models.workout_session import SessionMode, SessionStatus, WorkoutSession
+from app.models.workout_session import (
+    ATTENTION_LARGE_ERROR_REPS,
+    ATTENTION_SCORE_BELOW,
+    REVIEWABLE_STATUSES,
+    SessionMode,
+    SessionStatus,
+    WorkoutSession,
+)
 
 
 def get_by_id(
@@ -66,6 +78,64 @@ def list_by_user_between(
     if with_attempts:
         stmt = stmt.options(selectinload(WorkoutSession.attempts))
     return list(db.scalars(stmt).all())
+
+
+def list_by_prescription_ids(
+    db: Session, prescription_ids: list[int]
+) -> list[WorkoutSession]:
+    if not prescription_ids:
+        return []
+    stmt = (
+        select(WorkoutSession)
+        .where(WorkoutSession.prescription_id.in_(prescription_ids))
+        .order_by(WorkoutSession.created_at, WorkoutSession.id)
+    )
+    return list(db.scalars(stmt).all())
+
+
+def list_review_queue(
+    db: Session,
+    *,
+    reviewed: bool,
+    doctor_id: int | None = None,
+    patient_id: int | None = None,
+    skip: int = 0,
+    limit: int = 50,
+) -> list[tuple[WorkoutSession, User, Prescription | None, Course | None, Exercise | None]]:
+    needs_attention = or_(
+        WorkoutSession.large_error_reps >= ATTENTION_LARGE_ERROR_REPS,
+        and_(
+            WorkoutSession.score.is_not(None),
+            WorkoutSession.score < ATTENTION_SCORE_BELOW,
+        ),
+    )
+    stmt = (
+        select(WorkoutSession, User, Prescription, Course, Exercise)
+        .join(User, User.id == WorkoutSession.user_id)
+        .outerjoin(PatientProfile, PatientProfile.patient_id == WorkoutSession.user_id)
+        .outerjoin(Prescription, Prescription.id == WorkoutSession.prescription_id)
+        .outerjoin(Course, Course.id == Prescription.course_id)
+        .outerjoin(Exercise, Exercise.id == WorkoutSession.exercise_id)
+        .where(
+            WorkoutSession.mode == SessionMode.OFFLINE_VIDEO,
+            WorkoutSession.status.in_(REVIEWABLE_STATUSES),
+        )
+    )
+    if reviewed:
+        stmt = stmt.where(WorkoutSession.reviewed_at.is_not(None)).order_by(
+            WorkoutSession.reviewed_at.desc(), WorkoutSession.id.desc()
+        )
+    else:
+        stmt = stmt.where(WorkoutSession.reviewed_at.is_(None)).order_by(
+            case((needs_attention, 0), else_=1),
+            WorkoutSession.created_at,
+            WorkoutSession.id,
+        )
+    if doctor_id is not None:
+        stmt = stmt.where(PatientProfile.doctor_id == doctor_id)
+    if patient_id is not None:
+        stmt = stmt.where(WorkoutSession.user_id == patient_id)
+    return list(db.execute(stmt.offset(skip).limit(limit)).tuples().all())
 
 
 def refresh(db: Session, session: WorkoutSession) -> None:

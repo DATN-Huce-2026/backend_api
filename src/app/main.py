@@ -1,5 +1,6 @@
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,7 +8,8 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.exceptions import AppError
-from app.routers import auth, care, exercises, sessions, users
+from app.jobs.notification_jobs import notification_job_loop
+from app.routers import auth, care, courses, exercises, notifications, sessions, users
 from app.services.ai_service import init_ai_runtime
 from app.services.storage_service import init_storage_service
 
@@ -16,7 +18,18 @@ from app.services.storage_service import init_storage_service
 async def lifespan(fastapi_app: FastAPI) -> AsyncGenerator[None, None]:
     fastapi_app.state.ai_runtime = init_ai_runtime()
     fastapi_app.state.storage_service = init_storage_service()
+    job_task = (
+        asyncio.create_task(
+            notification_job_loop(settings.NOTIFICATION_JOB_INTERVAL_SECONDS)
+        )
+        if settings.NOTIFICATION_JOBS_ENABLED
+        else None
+    )
     yield
+    if job_task is not None:
+        job_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await job_task
 
 
 app = FastAPI(title=settings.APP_NAME, lifespan=lifespan)
@@ -48,5 +61,7 @@ def health_check() -> dict[str, str]:
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(care.router)
+app.include_router(courses.router)
 app.include_router(exercises.router)
 app.include_router(sessions.router)
+app.include_router(notifications.router)

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Any
+from datetime import date, datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models.workout_session import SessionMode, SessionStatus
+from app.models.workout_session import ReviewResult, SessionMode, SessionStatus
 
 
 class SessionCreateRequest(BaseModel):
@@ -40,6 +40,11 @@ class AttemptSkeletonRequest(BaseModel):
 
 class SessionNotesUpdate(BaseModel):
     notes: str | None = None
+
+
+class SessionReviewRequest(BaseModel):
+    result: ReviewResult
+    comment: str | None = None
 
 
 class WorkoutAttemptResponse(BaseModel):
@@ -94,12 +99,27 @@ class WorkoutSessionResponse(BaseModel):
     video_url: str | None
     error_message: str | None
     notes: str | None
+    review_status: Literal["pending", "reviewed"] | None
+    review_result: ReviewResult | None
+    reviewed_by_id: int | None
+    reviewed_at: datetime | None
     created_at: datetime
     completed_at: datetime | None
 
 
 class WorkoutSessionDetailResponse(WorkoutSessionResponse):
     attempts: list[WorkoutAttemptResponse] = Field(default_factory=list)
+
+
+class ReviewQueueItem(BaseModel):
+    session: WorkoutSessionResponse
+    patient_id: int
+    patient_full_name: str
+    exercise_name: str | None
+    course_id: int | None
+    course_name: str | None
+    day_index: int | None
+    scheduled_date: date | None
 
 
 class AttemptSubmitResponse(BaseModel):

@@ -50,5 +50,6 @@ class User(Base):
 
     sessions: Mapped[list[WorkoutSession]] = relationship(
         back_populates="user",
+        foreign_keys="WorkoutSession.user_id",
         cascade="all, delete-orphan",
     )

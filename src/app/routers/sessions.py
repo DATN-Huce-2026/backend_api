@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
+from typing import Literal
 
 from fastapi import (
     APIRouter,
@@ -32,8 +33,10 @@ from app.routers.dependencies import (
 from app.schemas.workout_session import (
     AttemptSkeletonRequest,
     AttemptSubmitResponse,
+    ReviewQueueItem,
     SessionCreateRequest,
     SessionNotesUpdate,
+    SessionReviewRequest,
     SessionVideoUrlResponse,
     WorkoutSessionDetailResponse,
     WorkoutSessionResponse,
@@ -246,6 +249,25 @@ def list_all_sessions(
     )
 
 
+@router.get("/reviews", response_model=list[ReviewQueueItem])
+def list_review_queue(
+    review_status: Literal["pending", "reviewed"] = "pending",
+    patient_id: int | None = None,
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_clinician),
+) -> list[ReviewQueueItem]:
+    return workout_session_service.list_review_queue(
+        db,
+        actor=actor,
+        reviewed=review_status == "reviewed",
+        patient_id=patient_id,
+        skip=skip,
+        limit=limit,
+    )
+
+
 @router.get("/{session_id}", response_model=WorkoutSessionDetailResponse)
 def get_session_detail(
     session_id: int,
@@ -312,5 +334,21 @@ def update_session_notes(
         db,
         session_id=session_id,
         notes=payload.notes,
+        actor=actor,
+    )
+
+
+@router.put("/{session_id}/review", response_model=WorkoutSessionResponse)
+def review_session(
+    session_id: int,
+    payload: SessionReviewRequest,
+    db: Session = Depends(get_db),
+    actor: User = Depends(require_clinician),
+) -> WorkoutSession:
+    return workout_session_service.review_session(
+        db,
+        session_id=session_id,
+        result=payload.result,
+        comment=payload.comment,
         actor=actor,
     )

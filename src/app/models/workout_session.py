@@ -42,6 +42,14 @@ class SessionStatus(str, enum.Enum):
     FAILED = "failed"
 
 
+class ReviewResult(str, enum.Enum):
+    PASSED = "passed"
+    NEEDS_RETRY = "needs_retry"
+
+
+REVIEWABLE_STATUSES = (SessionStatus.COMPLETED, SessionStatus.FAILED)
+
+
 class WorkoutSession(Base):
     __tablename__ = "workout_sessions"
 
@@ -113,8 +121,27 @@ class WorkoutSession(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+    review_result: Mapped[ReviewResult | None] = mapped_column(
+        Enum(
+            ReviewResult,
+            name="review_result",
+            values_callable=lambda enum_cls: [member.value for member in enum_cls],
+        ),
+        nullable=True,
+    )
+    reviewed_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
+        nullable=True,
+    )
 
-    user: Mapped[User] = relationship(back_populates="sessions")
+    user: Mapped[User] = relationship(
+        back_populates="sessions", foreign_keys=[user_id]
+    )
     exercise: Mapped[Exercise | None] = relationship(back_populates="sessions")
     attempts: Mapped[list[WorkoutAttempt]] = relationship(
         back_populates="session",
@@ -127,3 +154,18 @@ class WorkoutSession(Base):
         return (self.large_error_reps or 0) >= ATTENTION_LARGE_ERROR_REPS or (
             self.score is not None and self.score < ATTENTION_SCORE_BELOW
         )
+
+    @property
+    def is_reviewable(self) -> bool:
+        return (
+            self.mode == SessionMode.OFFLINE_VIDEO
+            and self.status in REVIEWABLE_STATUSES
+        )
+
+    @property
+    def review_status(self) -> str | None:
+        if self.reviewed_at is not None:
+            return "reviewed"
+        if self.is_reviewable:
+            return "pending"
+        return None
